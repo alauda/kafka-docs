@@ -132,7 +132,7 @@ will bootstrap successfully and then fail to reach any broker. Use
 [Making TLS hostname verification work](#making-tls-hostname-verification-work).
 </Directive>
 
-### Pinning the node ports
+### Pinning the node ports \{#pinning-the-node-ports}
 
 Node ports are allocated randomly unless you pin them. Pin them when the client network has
 firewall rules, or when clients hard-code addresses:
@@ -163,7 +163,7 @@ brokers are `0` and `1` and the controller is `2`.
 <Directive type="note" title="Scaling changes the required overrides">
 Adding brokers adds new node IDs. Every per-broker override list — `nodePort`, `advertisedHost`,
 `advertisedPort` — must be extended to cover them, otherwise the new brokers fall back to the
-default behaviour.
+default behavior.
 </Directive>
 
 ## Out-of-cluster access with LoadBalancer

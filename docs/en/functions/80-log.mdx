@@ -1,26 +1,86 @@
 ---
 weight: 80
-sourceSHA: 18e65586de75e8f340cc21a372088310d9b2c6278da22d0328c0c44df17e6896
+i18n:
+  title:
+    en: Logs
+    zh: 日志
+title: Logs
 ---
 
-# Log
+# Logs
 
-Understand the logs generated during the instance's operation from the container level, such as Kafka error logs. Proper use of logs can help you quickly identify issues and address faults and exceptions.
+Inspect real-time container logs for brokers, KRaft controllers, Entity Operator, Kafka Exporter, and the Operator control plane, or adjust Kafka broker Log4j2 log levels dynamically.
 
-## Procedure
+## View Instance Logs
 
 <Tabs>
+  <Tab label="CLI">
+    List all Pods belonging to the Kafka instance:
+
+    ```bash
+    kubectl -n <namespace> get pods -l strimzi.io/cluster=<instance>
+    ```
+
+    Inspect logs by component:
+
+    ```bash
+    # Broker or KRaft controller logs (add --previous if the container crashed)
+    kubectl -n <namespace> logs <instance>-broker-<suffix>-0 -c kafka --since=30m
+    kubectl -n <namespace> logs <instance>-controller-<suffix>-3 -c kafka --since=30m
+
+    # Entity Operator logs (Topic Operator and User Operator run as separate containers)
+    kubectl -n <namespace> logs deploy/<instance>-entity-operator -c topic-operator --since=30m
+    kubectl -n <namespace> logs deploy/<instance>-entity-operator -c user-operator --since=30m
+
+    # Kafka Exporter logs
+    kubectl -n <namespace> logs deploy/<instance>-kafka-exporter --since=30m
+
+    # Control-plane logs (Strimzi Cluster Operator and kafka-manager / kafka-apiserver)
+    kubectl -n kafka-system logs deploy/strimzi-cluster-operator -c strimzi-cluster-operator --since=30m
+    kubectl -n kafka-system logs deploy/strimzi-cluster-operator -c kafka-manager --since=30m
+    ```
+
+    Filter broker logs for authorization, replication, or error events:
+
+    ```bash
+    kubectl -n <namespace> logs <instance>-broker-<suffix>-0 -c kafka --since=1h | \
+      grep -E "ERROR|WARN|Denied|NotEnoughReplicas|OutOfSync"
+    ```
+  </Tab>
   <Tab label="Web Console">
-    1. Click on **Alauda Data Services Streaming E1** in the left navigation bar.
-
-    2. Click on the ***name of the namespace***.
-
-    3. Click on the ***instance name***.
-
-    4. In the **Realtime Log** tab, set the search criteria.
-
-       - To find logs of a specific Pods, such as a Kafka replica: select a Pods in the **Pods** section, then click **Search**.
-
-    5. (Optional) Click <span style={{display: 'inline-block'}}>![](../assets/44buttonexport.png)</span> to export the logs.
+    1. Navigate to **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name***.
+    2. Open the **Realtime Log** tab.
+    3. Select the target Pod from the **Pods** selector (for example, a broker or controller Pod) and configure keyword or time filters.
+    4. Click **Search**, or click <span style={{display: 'inline-block'}}>![Export logs](../assets/44buttonexport.png)</span> to export the filtered logs.
   </Tab>
 </Tabs>
+
+## Adjust Broker Log Levels Dynamically (CLI)
+
+Kafka `4.2` and `3.8` support reloading broker Log4j2 levels without restarting broker Pods via `RdsKafka.spec.kafka.logging`:
+
+```bash
+# Example: temporarily raise authorizer logging to DEBUG to diagnose ACL denials
+kubectl -n <namespace> patch rdskafka <instance> --type=merge --patch='{
+  "spec": {
+    "kafka": {
+      "logging": {
+        "type": "inline",
+        "loggers": {
+          "kafka.root.logger.level": "INFO",
+          "log4j.logger.kafka.authorizer.logger": "DEBUG"
+        }
+      }
+    }
+  }
+}'
+```
+
+<Directive type="warning" title="Reset Debug Logging After Troubleshooting">
+Leaving `DEBUG` or `TRACE` logging enabled on high-throughput brokers degrades performance and inflates container log volume. Reset the logger to `INFO` or `WARN` once diagnosis is complete.
+</Directive>
+
+## Related Guides
+
+- Diagnosing startup or reconciliation errors from logs: [Instance Not Ready](../trouble_shooting/10-instance-not-ready.mdx)
+- Diagnosing client TLS/SASL/ACL failures: [Client Configuration Reference — Troubleshooting](../how_to/40-config.mdx#troubleshooting)

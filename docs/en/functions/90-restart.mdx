@@ -1,36 +1,64 @@
 ---
-weight: 100
-sourceSHA: 639273210a0a6418f68f65f8d9816080810968d4977bd1a25e5496df7f6354e7
+weight: 90
+i18n:
+  title:
+    en: Restart Instance
+    zh: 重启实例
+title: Restart Instance
 ---
 
 # Restart Instance
 
-If the instance encounters operational failures, too many connections, or other unknown issues that cannot be identified during its runtime, the problem can be addressed by restarting the instance.
+Trigger a controlled rolling restart of an entire `RdsKafka` instance (all broker and controller Pods sequentially) or a single Kafka Pod without deleting persistent storage.
 
-## Precautions
+## Prerequisites and Impact
 
-During the restart process, Pods will be restarted one by one, which may cause a brief interruption to the business.
+- The instance must be in **`Active` (`Running`)** phase before initiating a full restart.
+- **Sequential rolling restart**: Strimzi restarts Pods one by one while waiting for broker readiness and partition ISR convergence between Pods. Producers and consumers should be configured with automatic retries and multiple bootstrap addresses to handle brief leader re-elections without message loss.
+- **Check partition health first**: Confirm there are no under-replicated or offline partitions before restarting; restarting a broker while partitions are already degraded can cause partition unavailability. See [Under-Replicated and Offline Partitions](../trouble_shooting/20-partitions-and-isr.mdx).
 
-## Prerequisites
-
-The instance must be in the **Running** state.
-
-**Note**:
-
-- If the instance is in the **Processing** state, it indicates that the instance may be starting normally; please wait patiently.
-
-- If the instance fails to start or is abnormal, meaning it is in the **Processing** or **Error** state, the instance will automatically restart after the health check times out; please wait patiently.
-
-## Procedure
+## Restart the Entire Instance
 
 <Tabs>
+  <Tab label="CLI">
+    Add the `manual-rolling-update: "true"` annotation to the `RdsKafka` resource:
+
+    ```bash
+    kubectl -n <namespace> annotate rdskafka <instance> manual-rolling-update=true --overwrite
+    ```
+
+    `kafka-manager` stamps a new `restartTime` label onto the underlying `Kafka` CR and every `KafkaNodePool`, transitions `RdsKafka.status.phase` to `Restarting`, rolls all Pods sequentially, and removes the `manual-rolling-update` annotation once every Pod carries the new `restartTime` label and returns to `Running`.
+
+    Monitor progress:
+
+    ```bash
+    kubectl -n <namespace> get rdskafka <instance> -w
+    kubectl -n <namespace> get pods -l strimzi.io/cluster=<instance> -w
+    ```
+  </Tab>
   <Tab label="Web Console">
-    1. In the left navigation bar, click **Alauda Data Services Streaming E1**.
-
-    2. Click on ***Namespace Name***.
-
-    3. Click on ***Instance Name***.
-
-    4. Click **Actions** > **Restart**, and confirm.
+    1. Navigate to **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name***.
+    2. Confirm the instance status is **Running**.
+    3. Click **Actions** > **Restart** in the upper right corner and confirm.
+    4. Monitor the instance status as it transitions through **Restarting** back to **Running**.
   </Tab>
 </Tabs>
+
+## Restart a Single Broker or Controller Pod (CLI Only)
+
+To restart only one specific Pod instead of the entire cluster, annotate that Pod directly for Strimzi:
+
+```bash
+kubectl -n <namespace> annotate pod <instance>-broker-<suffix>-0 strimzi.io/manual-rolling-update=true
+```
+
+Strimzi rolls only that Pod on the next reconciliation cycle and clears the annotation afterward.
+
+## Verify Restart Completion
+
+```bash
+kubectl -n <namespace> get rdskafka <instance> -o custom-columns="NAME:.metadata.name,PHASE:.status.phase"
+kubectl -n <namespace> get pods -l strimzi.io/cluster=<instance> -o custom-columns="POD:.metadata.name,READY:.status.containerStatuses[0].ready,STATUS:.status.phase,RESTART_TIME:.metadata.labels.restartTime"
+```
+
+Every Pod should show `READY=true`, `STATUS=Running`, and the same `RESTART_TIME` timestamp, and `RdsKafka` should report `PHASE=Active`. If a Pod fails to become Ready after restart, see [Instance Not Ready](../trouble_shooting/10-instance-not-ready.mdx).

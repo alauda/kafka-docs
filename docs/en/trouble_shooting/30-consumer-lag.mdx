@@ -1,0 +1,74 @@
+---
+weight: 30
+i18n:
+  title:
+    en: Troubleshoot Consumer Lag and Rebalancing
+    zh: 消费积压与 Rebalance 排查
+title: Troubleshoot Consumer Lag and Rebalancing
+---
+
+# Troubleshoot Consumer Lag and Rebalancing
+
+Use this guide when `kafka_consumergroup_lag` climbs continuously, consumer throughput drops, or consumers repeatedly stop processing to rebalance partitions.
+
+## Step 1: Measure Lag Distribution and Group State
+
+Inspect the affected consumer group via `kafka-consumer-groups.sh` (or the Web Console **Consumer Group** tab — see [Consumer Group Management](../functions/35-consumer-group.mdx)):
+
+```bash
+# Check group state, member count, and protocol
+kafka-consumer-groups.sh --bootstrap-server <bootstrap-address> \
+  --command-config client.properties --describe --group <group-id> --state
+
+# Check per-partition current offset, log end offset, lag, and consumer owner
+kafka-consumer-groups.sh --bootstrap-server <bootstrap-address> \
+  --command-config client.properties --describe --group <group-id>
+```
+
+Check three signals immediately:
+1. **`STATE`**: Healthy groups report `Stable`. Repeated `PreparingRebalance` or `CompletingRebalance` indicates a rebalance storm. `Empty` with growing lag means all consumers disconnected.
+2. **Lag spread**: Is lag concentrated on **1–2 partitions** or spread evenly across **all partitions**?
+3. **Member vs. partition ratio**: Count unique `CONSUMER-ID` entries versus topic partitions.
+
+## Step 2: Match Symptom to Root Cause and Fix
+
+### Pattern A: Lag Concentrated on a Few Partitions (Partition Skew / Hotspot)
+
+- **Cause**: Producers use a message key with low cardinality (for example, `null` or a few dominant tenant/customer IDs) or a custom partitioner that hashes disproportionate volume onto one partition.
+- **Verify**: Compare `LOG-END-OFFSET` growth rate across partitions and inspect producer key distribution.
+- **Fix**:
+  - Add salt or composite keys where strict per-key ordering is not required across the entire dominant key.
+  - Check whether the specific consumer Pod assigned to the hot partition is CPU/memory throttled or stuck on a slow downstream call.
+
+### Pattern B: Group Stuck in `PreparingRebalance` / `CompletingRebalance` (Rebalance Storm)
+
+- **Cause**: Consumers fail to send heartbeats or fail to call `poll()` within `max.poll.interval.ms` (default 5 minutes), causing the group coordinator to evict the member and trigger cluster-wide rebalances. Common triggers include long-running per-message processing, JVM GC stop-the-world pauses, or consumer Pods crash-looping.
+- **Verify**: Search consumer application logs for `CommitFailedException`, `rebalance`, `poll interval`, or `LeaveGroup`, and check consumer Pod restart counts (`kubectl get pods`).
+- **Fix**:
+  - Reduce `max.poll.records` (for example, from `500` to `50–100`) so each batch finishes well within `max.poll.interval.ms`.
+  - Raise `max.poll.interval.ms` if individual records legitimately take longer to process.
+  - Switch classic consumers from eager `RangeAssignor` to incremental **`CooperativeStickyAssignor`** (`partition.assignment.strategy=org.apache.kafka.clients.consumer.CooperativeStickyAssignor`), or adopt Kafka 4.x's new consumer protocol (`group.protocol=consumer`) on Kafka `4.2` clusters.
+  - Stabilize consumer Pod health (fix OOMKills or rolling deployment frequency) and consider static group membership (`group.instance.id`) for short restarts.
+
+### Pattern C: Uniform Lag Across All Partitions (Consumer Throughput Bottleneck)
+
+- **Cause**: Incoming produce rate (`kafka_server_brokertopicmetrics_messagesin_total`) exceeds consumer processing rate, or downstream databases/APIs slowed down.
+- **Verify**: Compare `MEMBERS` against topic partition count, and measure per-record processing latency in the consumer app.
+- **Fix**:
+  1. If `consumer instances < partition count`: scale up consumer replicas up to the topic's partition count. (Scaling consumers **above** the partition count leaves extra consumers idle.)
+  2. If `consumer instances == partition count` and consumer CPUs are saturated: optimize downstream calls / enable batch writes, or expand topic partitions ([Topic Management — Expand Topic Partitions](../functions/30-topic.mdx#expand-topic-partitions)) **after confirming key-ordering impact**, then scale consumers to match.
+  3. Tune consumer fetch throughput (`fetch.min.bytes`, `max.partition.fetch.bytes`) if consumers spend excessive time waiting on small fetches.
+
+### Pattern D: Group State Is `Empty` (`kafka_consumergroup_members == 0`)
+
+- **Cause**: Consumer Pods are down, misconfigured, or rejected by TLS/SASL/ACL rules.
+- **Verify**: Check consumer application logs for `GroupAuthorizationException`, `TopicAuthorizationException`, or `SaslAuthenticationException`.
+- **Fix**: Verify the `RdsKafkaUser` grants `Read` on the exact `group.id` plus `Read` and `Describe` on the topic (see [User Management](../functions/20-user.mdx)), and check TLS/auth settings in [Client Configuration Reference](../how_to/40-config.mdx#troubleshooting).
+
+## Step 3: Emergency Backlog Recovery (Skip Stale Data)
+
+If business requirements allow skipping an expired backlog (for example, real-time telemetry or metrics) after an extended outage:
+
+1. Stop all consumer Pods in `<group-id>` until `--state` reports `Empty`.
+2. Preview and reset offsets to `--to-latest` or a specific `--to-datetime` using [Reset Consumer Group Offsets](../functions/35-consumer-group.mdx#reset-consumer-group-offsets-cli-only).
+3. Restart the consumers and confirm lag stays near `0`.

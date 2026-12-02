@@ -1,70 +1,120 @@
 ---
 weight: 30
-sourceSHA: 6de5193b1f91f44e7880f1e9e76832add1847ded06798757e5f9a9c9446aa667
+i18n:
+  title:
+    en: Upgrade a Kafka Instance
+    zh: 升级 Kafka 实例
+title: Upgrade a Kafka Instance
 ---
 
-# Patch Version Upgrade
+# Upgrade a Kafka Instance
 
-With the necessity of vulnerability fixes or new feature releases, patch version upgrades may occur for the middleware. During the patch version upgrade process, Pods will be restarted one by one, which may cause a temporary interruption in services. Therefore, it is recommended to select an appropriate time window for the upgrade. When a patch version is available for upgrade, it is advisable to upgrade as soon as possible to apply the latest fixes for the components.
+Upgrading the **Alauda Data Services Streaming E1 Operator** (see [Upgrade](../upgrade.mdx)) does **not** automatically change every instance's Kafka minor version (`3.8` → `4.2`), nor does it roll instances whose upgrade policy is set to **Manual**.
 
-## Set Patch Version Upgrade Strategy
+This guide covers the two instance-level upgrade operations in **`v4.4.0`**:
 
-### Procedure
+1. **Component / patch upgrade**: Updating an instance to the latest Operator bundle revision (`crVersion`) and latest runtime within its current Kafka minor (for example, `4.2.0` → `4.2.2`, or refreshing `3.8.1` to `3.8.1-alauda.12`).
+2. **Kafka minor version upgrade (`3.8` → `4.2`)**: Upgrading a Kafka `3.8` KRaft instance to `4.2.2`.
+
+<Directive type="warning" title="Minor Version Upgrades Are Irreversible">
+Upgrading an instance from Kafka `3.8` to `4.2` automatically advances the cluster's KRaft `metadataVersion` to match Kafka `4.2`. Once upgraded, **downgrading back to `3.8` is not supported and is rejected by the Operator**. Verify all client compatibility requirements in a non-production environment before upgrading production clusters.
+</Directive>
+
+## Prerequisites
+
+Complete these checks before upgrading any production instance:
+
+1. **Operator is upgraded and healthy**: Confirm `strimzi-kafka-operator` `v4.4.0` is `Succeeded` and `ImageVersion` lists `4.2.2` and `3.8.1`.
+2. **Instance and partitions are healthy**: `RdsKafka` is `Active` with `0` offline partitions and `0` under-replicated partitions.
+3. **Client compatibility verified (required for `3.8` → `4.2`)**:
+   - **Client protocol floor**: Kafka `4.x` brokers remove protocol versions older than Kafka `2.1`. All producers, consumers, Streams, and Connect clients must use `kafka-clients >= 2.1` (Spring Boot `>= 2.2`). Check the `3.8` broker metric `DeprecatedRequestsPerSec` if unsure.
+   - **Message timestamp ceiling**: Starting in Kafka `4.0`, `log.message.timestamp.after.max.ms` defaults to **1 hour** (previously unlimited). Producers emitting future `CreateTime` timestamps more than 1 hour ahead will fail unless you raise `log.message.timestamp.after.max.ms` in [Parameter Configuration](../functions/40-parameter.mdx).
+   - **Transactional workloads from `4.1.2`**: Pause long-running transactional producers during a `4.1.x` → `4.2.x` rolling upgrade to avoid transient stalls while mixed broker versions coexist.
+4. **Maintenance window**: Pods roll sequentially one by one; configure clients with multiple bootstrap servers and retry logic to absorb brief leader re-elections.
+
+## 1. Component / Patch Upgrade (Same Minor Line)
+
+Use this procedure when an instance has `autoUpgrade: false` (Manual policy) and a newer Operator patch (`crVersion`) or same-minor Kafka patch (such as `4.2.0` → `4.2.2`) is available.
 
 <Tabs>
+  <Tab label="CLI">
+    Check the instance's current `crVersion` and the cluster's latest `ImageVersion`:
+
+    ```bash
+    kubectl -n <namespace> get rdskafka <instance> \
+      -o custom-columns="NAME:.metadata.name,VERSION:.spec.version,CR_VERSION:.status.upgradeStatus.crVersion,AUTO_UPGRADE:.spec.upgradeOption.autoUpgrade,PHASE:.status.phase"
+    kubectl get imageversion | grep kafka
+    ```
+
+    Advance `spec.upgradeOption.crVersion` to the target bundle version (for example, `4.4.0`) to trigger a rolling update while keeping `autoUpgrade: false`:
+
+    ```bash
+    kubectl -n <namespace> patch rdskafka <instance> --type=merge \
+      --patch='{"spec":{"upgradeOption":{"autoUpgrade":false,"crVersion":"4.4.0"}}}'
+    ```
+
+    Watch the rolling update converge:
+
+    ```bash
+    kubectl -n <namespace> get rdskafka <instance> -w
+    kubectl -n <namespace> get pods -l strimzi.io/cluster=<instance> -w
+    ```
+  </Tab>
   <Tab label="Web Console">
-    1. Go to the instance details page.
+    **Single instance:**
+    1. Open **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name***.
+    2. When an upgrade banner appears, click **Upgrade now**.
+    3. Review the target component and plugin version changes, then click **Upgrade now** to confirm.
+    4. Wait until the instance status returns to **Running**.
 
-    2. Click **Patch Version Upgrade Strategy**.
-
-    3. Choose **Manual** or **Automatic**.
-
-    4. Click **Update** to complete the settings.
+    **Batch upgrade (Platform Administrator):**
+    1. Navigate to **Upgrade Management** in the left navigation bar.
+    2. Select **Alauda Data Services Streaming E1** (`strimzi-kafka-operator`).
+    3. Select the target instances, click **Batch Upgrade**, review the changes, and click **Upgrade now**.
   </Tab>
 </Tabs>
 
-## Patch Version Upgrade
-
-### Prerequisites
-
-When a patch version is available, the instance list page will display an upgrade icon, and an upgrade prompt will appear on the instance details page.
-
-### Procedure
+## 2. Upgrade Kafka Minor Version (`3.8` → `4.2`)
 
 <Tabs>
+  <Tab label="CLI">
+    Patch `spec.version` from `"3.8"` to `"4.2"` (deploys `4.2.2` and automatically advances KRaft `metadataVersion` after brokers and controllers converge):
+
+    ```bash
+    kubectl -n <namespace> patch rdskafka <instance> --type=merge \
+      --patch='{"spec":{"version":"4.2"}}'
+    ```
+
+    Monitor the underlying `Kafka` CR and Pod rolling updates:
+
+    ```bash
+    kubectl -n <namespace> get kafka <instance> \
+      -o custom-columns="NAME:.metadata.name,VERSION:.spec.kafka.version,STATUS_META:.status.kafkaMetadataVersion,READY:.status.conditions[?(@.type=='Ready')].status"
+    kubectl -n <namespace> get pods -l strimzi.io/cluster=<instance> -w
+    ```
+  </Tab>
   <Tab label="Web Console">
-    1. Go to the instance details page.
-
-    2. Click **Upgrade Now** next to the upgrade prompt.
-
-    3. Read the upgrade prompt to understand the version changes for the components and plugins.
-
-    4. Click **Upgrade Now**.
-
-    5. Wait for the instance status to change to Running, indicating a successful upgrade.
+    1. Open **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name***.
+    2. Click **Upgrade now** in the version upgrade banner at the top of the details page.
+    3. Confirm the target Kafka version (`4.2`) and wait for all controller and broker Pods to complete rolling restarts.
   </Tab>
 </Tabs>
 
-## Batch Patch Version Upgrade
+### Verify After Upgrade
 
-### Prerequisites
+1. Confirm `RdsKafka` is `Active` and `Kafka` reports `Ready=True` with `STATUS_META` updated to the Kafka `4.2` metadata level (`4.2-IV1`):
 
-User must have platform administrator permissions.
+   ```bash
+   kubectl -n <namespace> get kafka <instance> \
+     -o custom-columns="NAME:.metadata.name,VERSION:.spec.kafka.version,STATUS_META:.status.kafkaMetadataVersion,READY:.status.conditions[?(@.type=='Ready')].status"
+   ```
 
-### Procedure
+2. Optionally inspect the finalized KRaft feature levels directly from a broker Pod (pass `--command-config /tmp/client.properties` if the listener requires TLS or authentication; see [Client Configuration Reference](./40-config.mdx#testing-from-inside-the-cluster)):
 
-<Tabs>
-  <Tab label="Web Console">
-    1. In the left navigation bar, click **Upgrade Management**.
+   ```bash
+   kubectl -n <namespace> exec <instance>-broker-<suffix>-0 -c kafka -- \
+     /opt/kafka/bin/kafka-features.sh --bootstrap-server <instance>-kafka-bootstrap:9092 describe
+   ```
 
-    2. Select the required **operator**, and go to the operator details page.
-
-    3. Select the instances that need to be upgraded, and click **Batch Upgrade**.
-
-    4. Read the upgrade prompt to understand the version changes for the components and plugins.
-
-    5. Click **Upgrade Now**.
-
-    6. Wait for the instance status to change to Running, indicating a successful upgrade.
-  </Tab>
-</Tabs>
+3. Confirm zero under-replicated or offline partitions ([Under-Replicated and Offline Partitions](../trouble_shooting/20-partitions-and-isr.mdx)).
+4. Verify producer and consumer applications read and write normally (including transactional and ACL-protected workloads).

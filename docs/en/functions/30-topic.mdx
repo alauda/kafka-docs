@@ -1,67 +1,214 @@
 ---
 weight: 30
-sourceSHA: 8311b8f639b53adb5d7eb8e84e4568df1c87a4263c699ff33778972e0d7bc75e
+i18n:
+  title:
+    en: Topic Management
+    zh: Topic 管理
+title: Topic Management
 ---
 
 # Topic Management
 
-A Topic is a data theme. Producers write information into a Topic, and consumers read information from the Topic. Topics achieve distributed message storage through partitions.
+Manage Kafka topics declaratively with `RdsTopic` resources (`middleware.alauda.io/v1`), or perform live partition operations (import, expansion, and replica reassignment) through `kafka-apiserver` (`kafka.middleware.alauda.io/v1alpha1`) and the Web Console.
 
-## Creating a Topic
+<Directive type="note" title="Prerequisites and Key Constraints">
+- The target `RdsKafka` instance must be in `Active` (`Running`) state.
+- Every `RdsTopic` **must** carry the label `middleware.alauda.io/cluster: <instance>`. Without it, the topic is not bound to any Kafka cluster.
+- **Partitions can only increase**: Kafka does not support reducing a topic's partition count. Adding partitions changes key-to-partition hashing for keyed messages.
+- **Replication factor cannot exceed broker count**: Set `replicas` to `3` in production (or `1` on a single-node dev instance). Changing replication factor after creation requires manual partition reassignment.
+</Directive>
+
+## Create a Topic
 
 <Tabs>
+  <Tab label="CLI">
+    Create an `RdsTopic` bound to `<instance>`. If `spec.topicName` is omitted, the Kafka topic name defaults to `metadata.name`. Use `spec.topicName` when the Kafka topic name contains characters Kubernetes resource names disallow (such as `_` or uppercase letters).
+
+    ```bash
+    cat << EOF | kubectl -n <namespace> create -f -
+    apiVersion: middleware.alauda.io/v1
+    kind: RdsTopic
+    metadata:
+      name: orders-topic
+      labels:
+        middleware.alauda.io/cluster: <instance>
+    spec:
+      topicName: orders.events
+      partitions: 6
+      replicas: 3
+      config:
+        cleanup.policy: delete
+        min.insync.replicas: "2"
+        retention.ms: "604800000"
+        max.message.bytes: "1048588"
+    EOF
+    ```
+
+    Verify that both `RdsTopic` and the underlying Strimzi `KafkaTopic` become ready:
+
+    ```bash
+    kubectl -n <namespace> get rdstopic orders-topic -o custom-columns="NAME:.metadata.name,TOPIC:.spec.topicName,PARTITIONS:.spec.partitions,REPLICAS:.spec.replicas,PHASE:.status.phase"
+    kubectl -n <namespace> get kafkatopic orders-topic
+    ```
+
+    <Directive type="tip">
+    If you pass `message.max.bytes` in `RdsTopic.spec.config`, `kafka-manager` automatically translates it to the topic-level Kafka key `max.message.bytes`.
+    </Directive>
+  </Tab>
   <Tab label="Web Console">
-    1. Click on **Alauda Data Services Streaming E1** in the left navigation bar.
-    2. Click on the target namespace name.
-    3. Click on the target instance name.
-    4. In the **Topic Management** tab, click on **Create Topic**.
-    5. Fill in the Topic information.
-       **Note**: If the **Topic Name** field is not set, the Topic name will be consistent with the name of the created Kubernetes resource (the **Name** field).
-    6. Click on **Create**.
+    1. Navigate to **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name***.
+    2. Open the **Topic Management** tab and click **Create Topic**.
+    3. Configure **Name** (Kubernetes resource name), optional **Topic Name**, **Partitions**, **Message Replicas**, **Maximum Message Size**, and **Message Retention Period**.
+    4. Click **Create** and wait for the topic status to become **Running**.
   </Tab>
 </Tabs>
 
-> Partition Replica example: The replica of Partition 0 is distributed across Broker 2 (Leader) and Broker 1 (Follower)
-
-![topic detail](../assets/44kkpartition.png)
-
-## Synchronizing a Topic
+## Inspect Topic Partitions
 
 <Tabs>
+  <Tab label="CLI">
+    Query live partition leaders, replicas, in-sync replicas (ISR), and on-disk size via `kafka-apiserver`:
+
+    ```bash
+    # List all topics on the instance
+    kubectl get --raw "/apis/kafka.middleware.alauda.io/v1alpha1/namespaces/<namespace>/rdskafkas/<instance>/topics"
+
+    # Inspect per-partition leader, replicas, ISR, and sizeBytes for one topic
+    kubectl get --raw "/apis/kafka.middleware.alauda.io/v1alpha1/namespaces/<namespace>/rdskafkas/<instance>/topics/<topic-name>"
+    ```
+  </Tab>
   <Tab label="Web Console">
-    1. Click on **Alauda Data Services Streaming E1** in the left navigation bar.
-    2. Click on the target namespace name.
-    3. Click on the target instance name.
-    4. In the **Topic Management** tab, click on **Synchronize Topic**.
-    5. In the pop-up window, select the Topic with the status **Running**.
-    6. Click on **Synchronize**.
+    1. Open **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name*** > **Topic Management**.
+    2. Click the target ***Topic Name*** to inspect per-partition Leader, Replicas, ISR, and Storage Occupation.
   </Tab>
 </Tabs>
 
-## Expanding Topic Partitions
+![Topic partition leader and replica distribution example](../assets/44kkpartition.png)
+
+## Synchronize (Import) Client-Created Topics
+
+Topics created directly by Kafka clients (or auto-created on brokers) do not automatically have an `RdsTopic` CR. Synchronizing imports them into declarative management using their exact current partition count, replication factor, and topic-level configuration.
+
+<Directive type="warning" title="Management After Synchronization">
+Once a topic is imported into `RdsTopic`, manage its configuration and lifecycle through `RdsTopic` or the Web Console rather than mutating or deleting it directly from Kafka client admin tools.
+</Directive>
 
 <Tabs>
+  <Tab label="CLI">
+    Submit a `TopicImport` request to `kafka-apiserver` listing the topic names to adopt:
+
+    ```bash
+    cat << EOF | kubectl create --raw "/apis/kafka.middleware.alauda.io/v1alpha1/namespaces/<namespace>/rdskafkas/<instance>/imports" -f -
+    {
+      "apiVersion": "kafka.middleware.alauda.io/v1alpha1",
+      "kind": "TopicImport",
+      "spec": {
+        "topics": ["my-client-topic"]
+      }
+    }
+    EOF
+    ```
+
+    Verify the generated `RdsTopic`:
+
+    ```bash
+    kubectl -n <namespace> get rdstopic -l middleware.alauda.io/cluster=<instance>
+    ```
+  </Tab>
   <Tab label="Web Console">
-    1. Click on **Alauda Data Services Streaming E1** in the left navigation bar.
-    2. Click on the target namespace name.
-    3. Click on the target instance name.
-    4. In the **Topic Management** tab, click on the target Topic name.
-    5. Click on **Actions > Expand Partitions**.
-    6. Set the number of new partitions and select Brokers.
-    7. Click on **Expand**.
+    1. Open **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name*** > **Topic Management**.
+    2. Click **Synchronize Topic**.
+    3. Select the unmanaged topics to import and click **Sync**.
   </Tab>
 </Tabs>
 
-## Managing Topic Partitions
+## Expand Topic Partitions \{#expand-topic-partitions}
+
+Increasing partitions raises consumer parallelism (up to `10000` partitions via `kafka-apiserver`), but **cannot be reversed** and alters partition assignment for keyed producers.
 
 <Tabs>
+  <Tab label="CLI">
+    **Option A — Expand and choose target broker placement via `kafka-apiserver` (recommended when controlling placement):**
+
+    ```bash
+    cat << EOF | kubectl create --raw "/apis/kafka.middleware.alauda.io/v1alpha1/namespaces/<namespace>/rdskafkas/<instance>/topics/<topic-name>/partitions" -f -
+    {
+      "apiVersion": "kafka.middleware.alauda.io/v1alpha1",
+      "kind": "PartitionIncrease",
+      "spec": {
+        "count": 12,
+        "brokers": [0, 1, 2]
+      }
+    }
+    EOF
+    ```
+
+    `count` is the **new total** partition count (must be greater than current). The number of listed `brokers` must be at least the topic's replication factor. `kafka-apiserver` expands Kafka first and then updates `RdsTopic.spec.partitions` automatically.
+
+    **Option B — Patch `RdsTopic` directly (Kafka chooses broker placement automatically):**
+
+    ```bash
+    kubectl -n <namespace> patch rdstopic <rdstopic-name> --type=merge -p '{"spec":{"partitions":12}}'
+    ```
+  </Tab>
   <Tab label="Web Console">
-    1. Click on **Alauda Data Services Streaming E1** in the left navigation bar.
-    2. Click on the target namespace name.
-    3. Click on the target instance name.
-    4. In the **Topic Management** tab, click on the target Topic name.
-    5. Click on **Actions > Manage Partitions**.
-    6. Configure the Broker locations for each partition's replicas.
-    7. Click on **Apply**.
+    1. Open **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name*** > **Topic Management**.
+    2. Click the target ***Topic Name***.
+    3. Click **Actions** > **Add Partition**.
+    4. Enter the added partition count, select target brokers (count must be `>=` replication factor), and click **Extension**.
   </Tab>
 </Tabs>
+
+## Reassign Partition Replicas (Manage Partition) \{#reassign-partition-replicas-manage-partition}
+
+Use replica reassignment after scaling out brokers or before scaling in a broker to move partition replicas across broker node IDs. See [Scaling, Sizing, and Rebalancing](../how_to/10-spec-scaling.mdx) for capacity and bandwidth planning.
+
+<Tabs>
+  <Tab label="CLI">
+    Submit a `PartitionReassignment` specifying **every** partition of the topic, keeping the replica count unchanged and assigning distinct broker IDs per partition:
+
+    ```bash
+    cat << EOF | kubectl create --raw "/apis/kafka.middleware.alauda.io/v1alpha1/namespaces/<namespace>/rdskafkas/<instance>/topics/<topic-name>/reassignments" -f -
+    {
+      "apiVersion": "kafka.middleware.alauda.io/v1alpha1",
+      "kind": "PartitionReassignment",
+      "spec": {
+        "partitions": [
+          {"partition": 0, "replicas": [0, 1, 2]},
+          {"partition": 1, "replicas": [1, 2, 3]},
+          {"partition": 2, "replicas": [2, 3, 0]}
+        ]
+      }
+    }
+    EOF
+    ```
+
+    Verify convergence until `inSyncReplicas` matches `replicas` for every partition:
+
+    ```bash
+    kubectl get --raw "/apis/kafka.middleware.alauda.io/v1alpha1/namespaces/<namespace>/rdskafkas/<instance>/topics/<topic-name>"
+    ```
+  </Tab>
+  <Tab label="Web Console">
+    1. Open **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name*** > **Topic Management**.
+    2. Click the target ***Topic Name***.
+    3. Click **Actions** > **Manage Partition**.
+    4. Assign distinct broker IDs to each replica of every partition and click **Apply**.
+  </Tab>
+</Tabs>
+
+## Delete a Topic
+
+<Tabs>
+  <Tab label="CLI">
+    ```bash
+    kubectl -n <namespace> delete rdstopic <rdstopic-name>
+    ```
+  </Tab>
+  <Tab label="Web Console">
+    1. Open **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name*** > **Topic Management**.
+    2. Click **Actions** > **Delete** next to the topic (or select multiple topics and click **Batch Delete**) and confirm.
+  </Tab>
+</Tabs>
+
+If partitions remain under-replicated or offline after a topic operation, see [Under-Replicated and Offline Partitions](../trouble_shooting/20-partitions-and-isr.mdx).
