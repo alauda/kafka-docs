@@ -1,0 +1,311 @@
+---
+weight: 80
+i18n:
+  title:
+    en: Using Kafka Bridge
+    zh: 使用 Kafka Bridge
+title: Using Kafka Bridge
+---
+
+# Using Kafka Bridge
+
+**Kafka Bridge** is an HTTP-to-Kafka REST gateway managed by the Strimzi Cluster Operator bundled in **Alauda Data Services Streaming E1 (`v4.4.0`)**. It enables lightweight HTTP clients, serverless functions, or applications in languages without native Kafka client libraries to produce and consume Kafka records over REST APIs.
+
+<Directive type="note" title="When to Use Kafka Bridge vs. Native Clients or Kafka Connect">
+- Use **Kafka Bridge** for lightweight HTTP producers/consumers or integration layers that cannot embed a native Kafka client.
+- Use **native Kafka clients** ([Client Configuration Reference](./40-config.mdx)) for high-throughput, low-latency, or transactional workloads.
+- Use **[Kafka Connect](./70-kafka-connect.mdx)** for continuous data pipelines between Kafka and external databases, object storage, or search engines.
+- `KafkaBridge` (`kafka.strimzi.io/v1beta2`) is deployed and managed via `kubectl` directly through Strimzi Cluster Operator alongside your `RdsKafka` instances.
+</Directive>
+
+## Prerequisites
+
+1. **Operator and Kafka instance ready**: `strimzi-kafka-operator` (`v4.4.0`) is installed and watching the target namespace, and your target `RdsKafka` instance (`<instance>`) is `Active`.
+2. **Topics created**: Create target topics declaratively via `RdsTopic` ([Topic Management](../functions/30-topic.mdx)) before producing or consuming through the Bridge.
+3. **Authentication and ACLs prepared**: When the target `RdsKafka` instance enables TLS and SCRAM-SHA-512 with simple authorization, create a dedicated least-privilege `RdsKafkaUser` for Kafka Bridge.
+
+## Step 1: Prepare a Dedicated Kafka User (TLS + SCRAM-SHA-512)
+
+Create an `RdsKafkaUser` granting Kafka Bridge access only to the specific topics and consumer groups HTTP clients need (see [User Management](../functions/20-user.mdx)):
+
+```bash
+cat << EOF | kubectl -n <namespace> apply -f -
+apiVersion: middleware.alauda.io/v1
+kind: RdsKafkaUser
+metadata:
+  name: my-bridge-user
+  labels:
+    middleware.alauda.io/cluster: <instance>
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: http-events
+          patternType: literal
+        operation: All
+      - resource:
+          type: group
+          name: bridge-consumers-
+          patternType: prefix
+        operation: Read
+EOF
+```
+
+## Step 2: Deploy `KafkaBridge`
+
+<Directive type="warning" title="Consumer Instance Affinity (Keep replicas: 1 Unless Sticky Routing Is Enforced)">
+Kafka Bridge holds HTTP consumer instances **in Pod memory**. All requests (`subscription`, `records`, `offsets`, `DELETE`) for a given consumer instance **must** land on the exact Bridge Pod that created it.
+- Keep `spec.replicas: 1` by default whenever consumer APIs are used.
+- Only scale `replicas > 1` for consumer workloads if your Ingress/API gateway enforces sticky session affinity, or dedicate a separate multi-replica Bridge for producer-only traffic.
+- If a Bridge Pod restarts, in-memory consumer instances are lost and HTTP clients must recreate and re-subscribe them.
+</Directive>
+
+<Tabs>
+  <Tab label="TLS + SCRAM-SHA-512 (Production)">
+    ```bash
+    cat << EOF | kubectl -n <namespace> apply -f -
+    apiVersion: kafka.strimzi.io/v1beta2
+    kind: KafkaBridge
+    metadata:
+      name: my-bridge
+    spec:
+      replicas: 1
+      bootstrapServers: <instance>-kafka-bootstrap:9093
+      tls:
+        trustedCertificates:
+          - secretName: <instance>-cluster-ca-cert
+            certificate: ca.crt
+      authentication:
+        type: scram-sha-512
+        username: my-bridge-user
+        passwordSecret:
+          secretName: my-bridge-user
+          password: password
+      http:
+        port: 8080
+      consumer:
+        config:
+          auto.offset.reset: earliest
+      producer:
+        config:
+          acks: all
+          delivery.timeout.ms: 300000
+          linger.ms: 10
+      resources:
+        requests:
+          cpu: 500m
+          memory: 512Mi
+        limits:
+          cpu: "1"
+          memory: 1Gi
+    EOF
+    ```
+  </Tab>
+  <Tab label="Plaintext (Dev / Test Only)">
+    ```bash
+    cat << EOF | kubectl -n <namespace> apply -f -
+    apiVersion: kafka.strimzi.io/v1beta2
+    kind: KafkaBridge
+    metadata:
+      name: my-bridge
+    spec:
+      replicas: 1
+      bootstrapServers: <instance>-kafka-bootstrap:9092
+      http:
+        port: 8080
+      resources:
+        requests:
+          cpu: 250m
+          memory: 512Mi
+        limits:
+          cpu: 500m
+          memory: 1Gi
+    EOF
+    ```
+  </Tab>
+</Tabs>
+
+## Step 3: Verify Bridge Readiness and OpenAPI Schema
+
+Strimzi automatically creates a ClusterIP Service named `<bridge-name>-bridge-service` on port `8080`.
+
+```bash
+kubectl -n <namespace> get kafkabridge my-bridge
+kubectl -n <namespace> get pods,svc -l strimzi.io/name=my-bridge-bridge
+
+# Forward locally to verify HTTP health and inspect the live OpenAPI specification
+kubectl -n <namespace> port-forward service/my-bridge-bridge-service 8080:8080
+curl -s http://localhost:8080/ready
+curl -s http://localhost:8080/openapi | head -c 500
+```
+
+## Step 4: Produce and Consume via the REST API
+
+The examples below assume port-forwarding to `http://localhost:8080` (from inside the cluster, replace with `http://my-bridge-bridge-service.<namespace>.svc:8080`).
+
+### Content-Type Rules
+
+| Content-Type / Accept Header | Usage |
+| :--- | :--- |
+| `application/vnd.kafka.v2+json` | Consumer lifecycle operations (create, subscribe, commit offsets, delete). |
+| `application/vnd.kafka.json.v2+json` | Producing and consuming JSON records (`format: "json"`). |
+| `application/vnd.kafka.binary.v2+json` | Producing and consuming Base64-encoded binary records (`format: "binary"`). |
+
+### Produce JSON and Binary Records
+
+```bash
+# Produce JSON records
+curl -X POST http://localhost:8080/topics/http-events \
+  -H 'content-type: application/vnd.kafka.json.v2+json' \
+  -d '{
+    "records": [
+      {"key": "order-1", "value": {"id": 1, "status": "created"}},
+      {"key": "order-2", "value": {"id": 2, "status": "created"}}
+    ]
+  }'
+
+# Produce binary records (key and value are Base64-encoded)
+curl -X POST http://localhost:8080/topics/http-events \
+  -H 'content-type: application/vnd.kafka.binary.v2+json' \
+  -d '{
+    "records": [
+      {"key": "dXNlci0x", "value": "aGVsbG8="}
+    ]
+  }'
+```
+
+### Consume Records, Commit Offsets, and Clean Up
+
+```bash
+# 1. Create a consumer instance under group bridge-consumers-app1
+curl -X POST http://localhost:8080/consumers/bridge-consumers-app1 \
+  -H 'content-type: application/vnd.kafka.v2+json' \
+  -d '{
+    "name": "consumer-1",
+    "format": "json",
+    "auto.offset.reset": "earliest",
+    "enable.auto.commit": false
+  }'
+
+# 2. Subscribe to one or more topics
+curl -X POST http://localhost:8080/consumers/bridge-consumers-app1/instances/consumer-1/subscription \
+  -H 'content-type: application/vnd.kafka.v2+json' \
+  -d '{"topics": ["http-events"]}'
+
+# 3. Poll records (Accept header must match the consumer format; retry once if first poll returns [] during group assignment)
+curl -X GET http://localhost:8080/consumers/bridge-consumers-app1/instances/consumer-1/records \
+  -H 'accept: application/vnd.kafka.json.v2+json'
+
+# 4. Commit offsets after processing (when enable.auto.commit is false)
+curl -X POST http://localhost:8080/consumers/bridge-consumers-app1/instances/consumer-1/offsets
+
+# 5. Delete the consumer instance when finished so it does not hold memory until idle timeout
+curl -X DELETE http://localhost:8080/consumers/bridge-consumers-app1/instances/consumer-1
+```
+
+<Directive type="note" title="Managing Topics with RdsTopic">
+Manage topics declaratively through `RdsTopic` ([Topic Management](../functions/30-topic.mdx)) rather than Bridge admin endpoints so topics remain tracked in the Web Console. If your workflow relies on the optional `POST /admin/topics` endpoint, verify it is published in `GET /openapi` on your deployed Bridge image first.
+</Directive>
+
+## Exposing Kafka Bridge Securely on ACP
+
+<Directive type="warning" title="Never Expose Kafka Bridge Unauthenticated">
+Kafka Bridge does **not** enforce HTTP client authentication on its own—every request executes against Kafka using the Bridge's configured `RdsKafkaUser`. Protect any exposed endpoint with:
+1. **In-cluster `ClusterIP` + `NetworkPolicy`** (default and safest): restrict ingress to trusted client namespaces/Pods only.
+2. **External `Ingress` behind an API gateway or reverse proxy**: terminate TLS and enforce authentication (OAuth/OIDC, JWT, or mTLS) and rate limiting at the gateway layer.
+3. **Least-privilege Kafka ACLs**: scope the Bridge's `RdsKafkaUser` strictly to required topics and consumer groups.
+</Directive>
+
+### Default In-Cluster Access (`ClusterIP` + `NetworkPolicy`)
+
+Use the Operator-managed Service `my-bridge-bridge-service.<namespace>.svc:8080` directly, and restrict callers with a `NetworkPolicy`:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-app-to-kafka-bridge
+  namespace: <namespace>
+spec:
+  podSelector:
+    matchLabels:
+      strimzi.io/name: my-bridge-bridge
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: trusted-http-client
+      ports:
+        - protocol: TCP
+          port: 8080
+```
+
+### External Access via `Ingress` (with TLS)
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: my-bridge-ingress
+  namespace: <namespace>
+spec:
+  tls:
+    - hosts:
+        - kafka-bridge.example.com
+      secretName: kafka-bridge-tls
+  rules:
+    - host: kafka-bridge.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: my-bridge-bridge-service
+                port:
+                  number: 8080
+```
+
+### Optional CORS Configuration (Browser Clients)
+
+If browser applications call Kafka Bridge through an authenticated gateway, enable CORS under `spec.http.cors` (note that CORS enforces browser origin rules and does **not** replace authentication):
+
+```yaml
+spec:
+  http:
+    port: 8080
+    cors:
+      allowedOrigins:
+        - https://app.example.com
+      allowedMethods:
+        - GET
+        - POST
+        - PUT
+        - DELETE
+        - OPTIONS
+```
+
+## Production Tuning and Observability
+
+| Capability | `KafkaBridge` Spec Configuration |
+| :--- | :--- |
+| **Prometheus Metrics** | Configure `spec.metricsConfig` (`type: jmxPrometheusExporter`) referencing a ConfigMap with JMX rules. The Prometheus JMX Exporter runs **in-process** on port `9404` (no sidecar). Scrape via a `ServiceMonitor` or `PodMonitor`. |
+| **Logging (`log4j2`)** | Configure `spec.logging` (`type: inline` with `rootLogger.level: INFO` and `io.strimzi.kafka.bridge`, or `type: external` via ConfigMap). Lower health-check loggers (`http.openapi.operation.healthy` / `ready`) to `WARN` to reduce log noise. |
+| **Distributed Tracing** | Set `spec.tracing.type: opentelemetry` and pass `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_SERVICE_NAME` in `spec.template.bridgeContainer.env`. |
+| **JVM & Probes** | Set `spec.jvmOptions` (`-Xms`, `-Xmx`) sized inside `spec.resources` memory limits, and tune `livenessProbe` / `readinessProbe` if needed. |
+
+## Troubleshooting
+
+| Symptom | Primary Checks |
+| :--- | :--- |
+| `KafkaBridge` stays `NotReady` | Run `kubectl describe kafkabridge <name>` and inspect Pod logs; verify `<instance>-kafka-bootstrap` connectivity, CA Secret, SCRAM password Secret, and `RdsKafkaUser` ACLs. |
+| `POST /topics/<topic>` fails with `403` / `500` | Confirm the topic exists (`RdsTopic`), the `Content-Type` header matches the payload (`json.v2+json` vs. `binary.v2+json`), and the Bridge `RdsKafkaUser` has `Write` + `Describe` ACLs. |
+| `GET .../records` returns `[]` | On the very first poll after subscribing, Kafka consumer group assignment may still be in progress—retry after 1–2 seconds. Otherwise check `auto.offset.reset`, committed offsets, and topic data. |
+| `404 Consumer instance not found` | Either the consumer timed out after being idle, the Bridge Pod restarted, or `replicas > 1` routed the request to a different Bridge Pod without sticky session affinity. Recreate the consumer and verify single-replica or sticky routing. |
+| Browser requests blocked by CORS | Verify `spec.http.cors.allowedOrigins` and `allowedMethods`, plus any CORS headers handled by your Ingress/API gateway. |

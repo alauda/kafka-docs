@@ -1,13 +1,13 @@
 ---
-weight: 100
+weight: 10
 i18n:
   title:
-    en: Data Synchronization
-    zh: 数据同步
-title: Data Synchronization
+    en: Configure Data Synchronization
+    zh: 配置数据同步
+title: Configure Data Synchronization
 ---
 
-# Data Synchronization
+# Configure Data Synchronization
 
 Data Synchronization deploys **Kafka MirrorMaker 2** (`RdsMirrorMaker2`) to replicate topics, messages, and consumer group offsets from a **source** Kafka cluster into the current (**target**) `RdsKafka` instance.
 
@@ -22,10 +22,10 @@ Data Synchronization deploys **Kafka MirrorMaker 2** (`RdsMirrorMaker2`) to repl
 
 <Directive type="warning" title="Replication and Failover Boundaries">
 - **Asynchronous replication and at-least-once offset sync**: Consumer group offset checkpoints sync periodically (default `60s`). When failing over consumers to the target cluster, applications may re-consume a small window of already-processed messages and must handle duplicates idempotently.
-- **No automatic active-active failover**: MirrorMaker 2 does not perform automatic cluster failover; redirecting producers and consumers to the target cluster requires planned operational cutover.
+- **No automatic active-active failover**: MirrorMaker 2 does not perform automatic cluster failover; redirecting producers and consumers to the target cluster requires planned operational cutover. See [Cross-Cluster Failover and Failback](./20-failover.mdx).
 </Directive>
 
-## Configure Data Synchronization
+## Create Data Synchronization
 
 <Tabs>
   <Tab label="CLI">
@@ -142,7 +142,7 @@ Data Synchronization deploys **Kafka MirrorMaker 2** (`RdsMirrorMaker2`) to repl
 </Tabs>
 
 <Directive type="note" title="v4.4.0 MirrorMaker 2 Metrics Fix">
-`v4.4.0` updates the MirrorMaker 2 JMX rules to match Kafka 4.x's `source=` MBean key automatically (including in-place updates for existing instances), restoring `kafka_connect_mirror_mirrorsourceconnector_replication_latency_ms*`, `record_age_ms*`, `record_rate`, and `byte_rate`. See [Monitoring and Alerts](./75-monitor.mdx).
+`v4.4.0` updates the MirrorMaker 2 JMX rules to match Kafka 4.x's `source=` MBean key automatically (including in-place updates for existing instances), restoring `kafka_connect_mirror_mirrorsourceconnector_replication_latency_ms*`, `record_age_ms*`, `record_rate`, and `byte_rate`. See [Monitoring and Alerts](../75-monitor.mdx).
 </Directive>
 
 ## Key Configuration Parameters
@@ -183,4 +183,5 @@ Data Synchronization deploys **Kafka MirrorMaker 2** (`RdsMirrorMaker2`) to repl
 
 ## Related Guides
 
-- Using MirrorMaker 2 to migrate off legacy Kafka `2.x` clusters: [Migrate to KRaft and Modern Kafka](../how_to/50-migrate-to-kraft.mdx)
+- Planned switchover, unplanned disaster failover, and failback procedures: [Cross-Cluster Failover and Failback](./20-failover.mdx)
+- Using MirrorMaker 2 to migrate off legacy Kafka `2.x` clusters: [Migrate to KRaft and Modern Kafka](../../how_to/50-migrate-to-kraft.mdx)

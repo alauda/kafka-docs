@@ -35,7 +35,7 @@ Review these architectural and compatibility changes before upgrading to `v4.4.0
 1. **ACP `4.1+` is required**: Upgrade Alauda Container Platform (ACP) to **`4.1` or later** before upgrading Alauda Data Services Streaming E1 to `v4.4.0`.
 2. **KRaft-only — no ZooKeeper or Kafka 2.x**:
    - Any instance still running in ZooKeeper mode **must** be migrated to KRaft mode on **`v4.1.x`** before upgrading to `v4.2.x` or later. See [Migrate from ZooKeeper to KRaft Mode](./how_to/50-migrate-to-kraft.mdx).
-   - Kafka `2.x` instances have no in-place upgrade path to `v4.4.0`; migrate data to a new `v4.4.0` instance using [Data Synchronization](./functions/100-data-sync.mdx).
+   - Kafka `2.x` instances have no in-place upgrade path to `v4.4.0`; migrate data to a new `v4.4.0` instance using [Data Synchronization](./functions/100-data-sync/10-setup.mdx).
 3. **Supported source upgrade paths into `v4.4.0`**:
 
    | Source Operator | Source Kafka Runtime | Behavior After Upgrading to `v4.4.0` |

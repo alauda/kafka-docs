@@ -1,0 +1,332 @@
+---
+weight: 70
+i18n:
+  title:
+    en: Using Kafka Connect
+    zh: 使用 Kafka Connect
+title: Using Kafka Connect
+---
+
+# Using Kafka Connect
+
+**Kafka Connect** is a distributed data integration framework managed by the Strimzi Cluster Operator bundled in **Alauda Data Services Streaming E1 (`v4.4.0`)**. Use it to run source and sink connectors that continuously stream data between an `RdsKafka` cluster and external systems (databases, object storage, search engines, or message queues).
+
+<Directive type="note" title="CLI-Managed Resource">
+`KafkaConnect` and `KafkaConnector` (`kafka.strimzi.io/v1beta2`) are deployed and managed via `kubectl` directly through the Strimzi Cluster Operator alongside your `RdsKafka` instances. For cross-cluster Kafka-to-Kafka replication managed in the Web Console, use [Data Synchronization](../functions/100-data-sync/10-setup.mdx) (`RdsMirrorMaker2`).
+</Directive>
+
+## Prerequisites
+
+1. **Operator and Kafka instance ready**: `strimzi-kafka-operator` (`v4.4.0`) is installed and watching the target namespace, and your target `RdsKafka` instance (`<instance>`) is `Active`.
+2. **Connector plugin ready**: The required connector plugin JARs are packaged into a custom Connect image (recommended for air-gap environments) or available through an internal registry/artifact server for Strimzi builds.
+3. **Network connectivity**: Worker Pods can reach `<instance>-kafka-bootstrap` and the external source/sink systems.
+4. **Authentication and ACLs prepared**: When the target `RdsKafka` instance enables TLS and SCRAM-SHA-512 with simple authorization, create a dedicated `RdsKafkaUser` with least-privilege ACLs before deploying `KafkaConnect`.
+
+## Step 1: Prepare a Dedicated Kafka User (TLS + SCRAM-SHA-512)
+
+If your `RdsKafka` instance enables authentication and simple ACL authorization, create a dedicated `RdsKafkaUser` for Kafka Connect granting access to its internal storage topics, worker group, and business topics (see [User Management](../functions/20-user.mdx)):
+
+```bash
+cat << EOF | kubectl -n <namespace> apply -f -
+apiVersion: middleware.alauda.io/v1
+kind: RdsKafkaUser
+metadata:
+  name: my-connect-user
+  labels:
+    middleware.alauda.io/cluster: <instance>
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      # Internal Kafka Connect storage topics (prefix matches your KafkaConnect config)
+      - resource:
+          type: topic
+          name: my-connect-cluster-
+          patternType: prefix
+        operation: All
+      # Connect worker group coordination
+      - resource:
+          type: group
+          name: my-connect-cluster
+          patternType: literal
+        operation: Read
+      # Business topics read or written by connectors
+      - resource:
+          type: topic
+          name: orders-
+          patternType: prefix
+        operation: All
+EOF
+```
+
+Wait for the `my-connect-user` Secret to be generated in `<namespace>`.
+
+## Step 2: Deliver Connector Plugins \{#add-connector-plugins}
+
+The default product Kafka Connect image (`4.2.2`) ships only MirrorMaker 2 connector classes. Before deploying third-party connectors (such as Debezium CDC, JDBC, or S3 connectors), deliver the plugin JARs using one of the approaches below:
+
+| Method | Best For | Notes |
+| :--- | :--- | :--- |
+| **Prebuilt custom image (`spec.image`)** | **Air-gap / regulated ACP environments (recommended)** | Build and scan an immutable image in your CI pipeline extending the product Kafka `4.2.2` image, push it to your internal Harbor registry, and reference it in `spec.image`. |
+| **In-cluster Strimzi build (`spec.build`)** | Clusters with reachable internal artifact server + container registry | Strimzi launches a Kaniko/Buildah build Pod that downloads plugin artifacts, builds a new Connect image, and pushes it to `spec.build.output.image`. |
+| **OCI image volumes (`spec.plugins`)** | Experimental / validated clusters only | Do **not** assume OCI plugin volumes expose connector classes by default—always confirm the class appears in `/connector-plugins` before relying on this method. |
+
+### Option A: Prebuilt Custom Image (Recommended for Air-Gap ACP)
+
+Create a `Dockerfile` extending your cluster's mirrored Kafka `4.2.2` image (inspect the exact image coordinate from `kubectl -n kafka-system get deploy strimzi-cluster-operator -o yaml | grep STRIMZI_KAFKA_CONNECT_IMAGES`):
+
+```dockerfile
+FROM <internal-registry>/middleware/kafka/kafka:4.2.2
+USER root:root
+COPY ./plugins/ /opt/kafka/plugins/
+RUN chmod -R a+rX /opt/kafka/plugins/
+USER 1001
+```
+
+Build and push the image to your internal registry, then reference it in `KafkaConnect.spec.image`.
+
+### Option B: In-Cluster Strimzi Build (`spec.build`)
+
+When your cluster can reach an internal Maven/HTTP artifact repository and push to an internal container registry, configure `spec.build` on `KafkaConnect`:
+
+```yaml
+spec:
+  version: 4.2.2
+  build:
+    output:
+      type: docker
+      image: <internal-registry>/kafka/my-connect-cluster:4.2.2
+      pushSecret: my-registry-push-secret
+    plugins:
+      - name: connect-file
+        artifacts:
+          - type: maven
+            repository: https://<internal-maven-repo>/repository/maven-public/
+            group: org.apache.kafka
+            artifact: connect-file
+            version: 4.2.2
+```
+
+## Step 3: Deploy a `KafkaConnect` Cluster
+
+Create the `KafkaConnect` resource with `strimzi.io/use-connector-resources: "true"` so Strimzi reconciles connectors declaratively via `KafkaConnector` CRs.
+
+<Tabs>
+  <Tab label="TLS + SCRAM-SHA-512 (Production)">
+    ```bash
+    cat << EOF | kubectl -n <namespace> apply -f -
+    apiVersion: kafka.strimzi.io/v1beta2
+    kind: KafkaConnect
+    metadata:
+      name: my-connect-cluster
+      annotations:
+        strimzi.io/use-connector-resources: "true"
+    spec:
+      version: 4.2.2
+      image: <internal-registry>/kafka/my-connect-cluster:4.2.2
+      replicas: 2
+      bootstrapServers: <instance>-kafka-bootstrap:9093
+      tls:
+        trustedCertificates:
+          - secretName: <instance>-cluster-ca-cert
+            certificate: ca.crt
+      authentication:
+        type: scram-sha-512
+        username: my-connect-user
+        passwordSecret:
+          secretName: my-connect-user
+          password: password
+      config:
+        group.id: my-connect-cluster
+        config.storage.topic: my-connect-cluster-configs
+        offset.storage.topic: my-connect-cluster-offsets
+        status.storage.topic: my-connect-cluster-status
+        config.storage.replication.factor: 3
+        offset.storage.replication.factor: 3
+        status.storage.replication.factor: 3
+        key.converter: org.apache.kafka.connect.json.JsonConverter
+        value.converter: org.apache.kafka.connect.json.JsonConverter
+        key.converter.schemas.enable: false
+        value.converter.schemas.enable: false
+        config.providers: file
+        config.providers.file.class: org.apache.kafka.common.config.provider.FileConfigProvider
+      resources:
+        requests:
+          cpu: 500m
+          memory: 1Gi
+        limits:
+          cpu: "1"
+          memory: 2Gi
+      template:
+        pod:
+          volumes:
+            - name: connector-secrets
+              secret:
+                secretName: my-connector-secrets
+        connectContainer:
+          volumeMounts:
+            - name: connector-secrets
+              mountPath: /mnt/connector-secrets
+              readOnly: true
+    EOF
+    ```
+  </Tab>
+  <Tab label="Plaintext (Dev / Test Only)">
+    For a single-node dev/test cluster with an unauthenticated `plain` listener (`:9092`), omit `tls` and `authentication` and set the internal topic replication factors to `1`:
+
+    ```bash
+    cat << EOF | kubectl -n <namespace> apply -f -
+    apiVersion: kafka.strimzi.io/v1beta2
+    kind: KafkaConnect
+    metadata:
+      name: my-connect-cluster
+      annotations:
+        strimzi.io/use-connector-resources: "true"
+    spec:
+      version: 4.2.2
+      image: <internal-registry>/kafka/my-connect-cluster:4.2.2
+      replicas: 1
+      bootstrapServers: <instance>-kafka-bootstrap:9092
+      config:
+        group.id: my-connect-cluster
+        config.storage.topic: my-connect-cluster-configs
+        offset.storage.topic: my-connect-cluster-offsets
+        status.storage.topic: my-connect-cluster-status
+        config.storage.replication.factor: 1
+        offset.storage.replication.factor: 1
+        status.storage.replication.factor: 1
+      resources:
+        requests:
+          cpu: 500m
+          memory: 1Gi
+        limits:
+          cpu: "1"
+          memory: 2Gi
+    EOF
+    ```
+  </Tab>
+</Tabs>
+
+<Directive type="note" title="Injecting Connector Secrets Safely">
+Never hard-code external database or API passwords inside `KafkaConnector.spec.config`. Mount Secrets using `spec.template.pod.volumes` and `spec.template.connectContainer.volumeMounts` (or inject environment variables with `spec.template.connectContainer.env`), enable `FileConfigProvider` in `spec.config`, and reference credentials as `${file:/mnt/connector-secrets/<file>:<key>}`. While legacy `spec.externalConfiguration` still works for existing deployments, use `spec.template` for all new deployments.
+</Directive>
+
+## Step 4: Verify Connect Readiness and Discovered Plugins
+
+Confirm `KafkaConnect` is `Ready` and that your connector class appears in `/connector-plugins` before creating any `KafkaConnector`:
+
+```bash
+kubectl -n <namespace> get kafkaconnect my-connect-cluster
+kubectl -n <namespace> get pods -l strimzi.io/name=my-connect-cluster-connect
+
+# Port-forward the Connect REST API (:8083) and inspect loaded plugins
+kubectl -n <namespace> port-forward service/my-connect-cluster-connect-api 8083:8083
+curl -s http://localhost:8083/connector-plugins
+```
+
+Only proceed to creating a `KafkaConnector` after the exact `class` name appears in the `/connector-plugins` JSON array.
+
+## Step 5: Create and Manage `KafkaConnector` Resources
+
+Bind each `KafkaConnector` to its `KafkaConnect` cluster with the label `strimzi.io/cluster: my-connect-cluster`.
+
+### Example Sink Connector (with Mounted Secrets)
+
+```bash
+cat << EOF | kubectl -n <namespace> apply -f -
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaConnector
+metadata:
+  name: orders-postgres-sink
+  labels:
+    strimzi.io/cluster: my-connect-cluster
+spec:
+  class: io.debezium.connector.jdbc.JdbcSinkConnector
+  tasksMax: 2
+  autoRestart:
+    enabled: true
+    maxRestarts: 10
+  config:
+    topics: orders-events
+    connection.url: jdbc:postgresql://postgresql.<namespace>.svc:5432/app
+    connection.username: \${file:/mnt/connector-secrets/db.properties:username}
+    connection.password: \${file:/mnt/connector-secrets/db.properties:password}
+    insert.mode: upsert
+    auto.create: "false"
+EOF
+```
+
+### Verify Connector Status
+
+```bash
+kubectl -n <namespace> get kafkaconnector
+kubectl -n <namespace> describe kafkaconnector orders-postgres-sink
+kubectl -n <namespace> logs -l strimzi.io/name=my-connect-cluster-connect --tail=100
+```
+
+### Pause, Resume, Stop, and Delete a Connector
+
+Control connector execution state via `spec.state` (`running`, `paused`, or `stopped`):
+
+```bash
+# Pause processing (keeps tasks allocated)
+kubectl -n <namespace> patch kafkaconnector orders-postgres-sink --type=merge -p '{"spec":{"state":"paused"}}'
+
+# Stop connector (releases tasks; required before altering or resetting offsets)
+kubectl -n <namespace> patch kafkaconnector orders-postgres-sink --type=merge -p '{"spec":{"state":"stopped"}}'
+
+# Resume connector
+kubectl -n <namespace> patch kafkaconnector orders-postgres-sink --type=merge -p '{"spec":{"state":"running"}}'
+
+# Delete connector (does not delete Kafka topics, offsets, or external system data)
+kubectl -n <namespace> delete kafkaconnector orders-postgres-sink
+```
+
+## Declarative Offset Management
+
+Inspect, alter, or reset connector offsets declaratively through `KafkaConnector` annotations without calling the Connect REST API manually:
+
+1. **List offsets** into a ConfigMap:
+   - Set `spec.listOffsets.toConfigMap.name: orders-sink-offsets` on the `KafkaConnector`, then run:
+
+     ```bash
+     kubectl -n <namespace> annotate kafkaconnector orders-postgres-sink \
+       strimzi.io/connector-offsets=list --overwrite
+     kubectl -n <namespace> get configmap orders-sink-offsets -o yaml
+     ```
+2. **Alter or reset offsets** (connector must be `stopped` first):
+   - To **alter**: provide updated offsets in a ConfigMap referenced by `spec.alterOffsets.fromConfigMap.name`, stop the connector, and annotate `strimzi.io/connector-offsets=alter`.
+   - To **reset**: stop the connector and run:
+
+     ```bash
+     kubectl -n <namespace> annotate kafkaconnector orders-postgres-sink \
+       strimzi.io/connector-offsets=reset --overwrite
+     ```
+   - After the operation completes, set `spec.state` back to `running`.
+
+<Directive type="warning" title="Offset Changes Affect Delivery">
+Altering or resetting connector offsets can cause records to be reprocessed or skipped. Verify downstream idempotency and backup the listed offset ConfigMap before applying changes.
+</Directive>
+
+## Production Tuning and Observability
+
+| Capability | `KafkaConnect` Spec Configuration |
+| :--- | :--- |
+| **Prometheus Metrics** | Configure `spec.metricsConfig` (`type: jmxPrometheusExporter`) referencing a ConfigMap with JMX rules. Strimzi runs the Prometheus JMX Exporter **in-process** as a Java agent inside the Connect container on port `9404` (no sidecar container). Create a `ServiceMonitor` or `PodMonitor` to scrape port `9404`. |
+| **Logging (`log4j2`)** | Set `spec.logging.type: inline` (with `rootLogger.level: INFO` and targeted `logger.<key>.name` / `logger.<key>.level` entries) or `type: external` referencing a `log4j2.properties` ConfigMap. |
+| **Distributed Tracing** | Set `spec.tracing.type: opentelemetry` and pass `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_SERVICE_NAME` in `spec.template.connectContainer.env`. |
+| **Rack Awareness** | Set `spec.rack.topologyKey: topology.kubernetes.io/zone` so Connect workers consume from local-zone broker replicas. |
+| **JVM & Probes** | Set `spec.jvmOptions` (`-Xms`, `-Xmx`, leaving headroom for off-heap/native memory) and increase `livenessProbe` / `readinessProbe` `initialDelaySeconds` if large plugin bundles slow worker startup. |
+
+## Troubleshooting
+
+| Symptom | Primary Checks |
+| :--- | :--- |
+| `KafkaConnect` stays `NotReady` | Run `kubectl describe kafkaconnect <name>` and inspect worker Pod logs; verify `<instance>-kafka-bootstrap` reachability, TLS CA Secret, SCRAM credentials, and `RdsKafkaUser` ACLs. |
+| `KafkaConnector` fails with class not found | Run `curl /connector-plugins` against `<connect>-connect-api:8083`. Confirm the plugin JARs were baked into `/opt/kafka/plugins/` and worker Pods rolled onto the updated image. |
+| `KafkaConnector` is ignored by Operator | Confirm `strimzi.io/use-connector-resources: "true"` is set on `KafkaConnect` and `metadata.labels.strimzi.io/cluster` on `KafkaConnector` matches the `KafkaConnect` name. |
+| Tasks repeatedly fail | Inspect `kubectl describe kafkaconnector <name>` and worker logs for external DB/API errors, schema mismatches, or missing topic ACLs; enable `spec.autoRestart.enabled: true`. |
+| `spec.build` fails | Check build Pod logs (`kubectl get pods -l strimzi.io/cluster=<connect>`), internal registry `pushSecret`, artifact URL reachability, and image pull credentials. |
+| Metrics missing on `:9404` | Confirm `spec.metricsConfig` ConfigMap key exists, inspect worker logs for JMX agent errors, and verify your Prometheus `ServiceMonitor` / `PodMonitor` selector matches the Connect Pods. |

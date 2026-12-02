@@ -76,7 +76,7 @@ Legacy Kafka `2.5.0`, `2.7.0`, and `2.8.2` instances have no in-place upgrade pa
 
 ### Step 3: Start Data and Offset Replication
 
-Configure [Data Synchronization](../functions/100-data-sync.mdx) (`RdsMirrorMaker2`) on the target instance pointing at the `2.x` source cluster:
+Configure [Data Synchronization](../functions/100-data-sync/10-setup.mdx) (`RdsMirrorMaker2`) on the target instance pointing at the `2.x` source cluster:
 
 - Keep `replication.policy.class: org.apache.kafka.connect.mirror.IdentityReplicationPolicy` so topic names remain identical.
 - Enable `sync.group.offsets.enabled: "true"` so consumer group offsets are periodically translated onto the target cluster.
