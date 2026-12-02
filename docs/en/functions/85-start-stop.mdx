@@ -26,5 +26,3 @@ Depending on your operational goal, use one of the following supported operation
 | Recover a stuck broker or reload non-dynamic configuration | Perform a rolling restart via [Restart Instance](./90-restart.mdx). |
 | Pause Strimzi reconciliation temporarily during cluster maintenance | Annotate the underlying `Kafka` resource with `strimzi.io/pause-reconciliation="true"` (Pods remain running while Operator reconciliation pauses; remove the annotation when maintenance ends). |
 | Release CPU and memory on a non-production dev/test cluster | Delete the `RdsKafka` instance while **retaining PVCs** (`deleteClaim: false`, leaving **Delete Associated Resources** unchecked), or recreate a fresh single-node instance when needed. See [Delete Instance](./15-delete-instance.mdx). |
-
-For the full list of supported boundaries in `v4.4.0`, see [Current Limitations](../limitations.mdx).

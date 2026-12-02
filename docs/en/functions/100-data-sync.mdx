@@ -20,6 +20,11 @@ Data Synchronization deploys **Kafka MirrorMaker 2** (`RdsMirrorMaker2`) to repl
 - **Source ACLs**: When the source cluster uses authentication/authorization, create a source Kafka user with `Read` + `Describe` on replicated topics, `Describe` on consumer groups, and `Read` on `__consumer_offsets` if needed.
 - **`sync.topic.acls.enabled` is forced to `false`**: Target cluster ACLs are managed via `RdsKafkaUser` and are not synced automatically.
 
+<Directive type="warning" title="Replication and Failover Boundaries">
+- **Asynchronous replication and at-least-once offset sync**: Consumer group offset checkpoints sync periodically (default `60s`). When failing over consumers to the target cluster, applications may re-consume a small window of already-processed messages and must handle duplicates idempotently.
+- **No automatic active-active failover**: MirrorMaker 2 does not perform automatic cluster failover; redirecting producers and consumers to the target cluster requires planned operational cutover.
+</Directive>
+
 ## Configure Data Synchronization
 
 <Tabs>
@@ -179,4 +184,3 @@ Data Synchronization deploys **Kafka MirrorMaker 2** (`RdsMirrorMaker2`) to repl
 ## Related Guides
 
 - Using MirrorMaker 2 to migrate off legacy Kafka `2.x` clusters: [Migrate to KRaft and Modern Kafka](../how_to/50-migrate-to-kraft.mdx)
-- Known MirrorMaker 2 replication and failover boundaries: [Current Limitations](../limitations.mdx)

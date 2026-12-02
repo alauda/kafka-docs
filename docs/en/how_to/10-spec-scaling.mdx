@@ -47,7 +47,7 @@ spec:
 ## Scaling Out Brokers and Rebalancing Partitions \{#scale-out}
 
 <Directive type="warning" title="New Brokers Receive Zero Existing Partitions Automatically">
-Increasing `spec.replicas` provisions new broker Pods and PVCs, but **existing topic partitions stay on the original brokers**. Only newly created topics (or newly added partitions) are placed on the new brokers unless you explicitly reassign existing partitions.
+Increasing `spec.replicas` provisions new broker Pods and PVCs, but **existing topic partitions stay on the original brokers** (Cruise Control automatic rebalancing is not enabled by default). Only newly created topics (or newly added partitions) are placed on the new brokers unless you explicitly reassign existing partitions.
 </Directive>
 
 ### Step 1: Check Prerequisites
