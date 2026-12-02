@@ -1,0 +1,52 @@
+---
+weight: 30
+i18n:
+  title:
+    en: Current Limitations
+    zh: 当前限制
+title: Current Limitations
+---
+
+# Current Limitations
+
+This page documents the supported boundaries and known operational limitations of **Alauda Data Services Streaming E1 (`v4.4.0`)**.
+
+## Platform and Runtime Boundaries
+
+- **KRaft mode only**: ZooKeeper mode and the legacy Kafka 2 Operator (`2.5.0`, `2.7.0`, `2.8.2`) are not supported. Existing ZooKeeper instances must be migrated to KRaft on `v4.1.x` before upgrading, and Kafka `2.x` instances must migrate via cross-cluster replication ([Data Synchronization](./functions/100-data-sync.mdx)).
+- **ACP `4.1+` required**: Alauda Data Services Streaming E1 `v4.4.0` requires Alauda Container Platform (ACP) `4.1` or later.
+- **Curated Kafka runtime catalog**: Only the versions published by the cluster's current `ImageVersion` (`4.2.2` default and `3.8.1` optional — running the `3.8.1-alauda.12` distribution — in `v4.4.0`) can be provisioned for new instances. Historical patch versions cannot be selected for new deployments.
+- **Kafka Connect and MirrorMaker 2 runtime**: `RdsMirrorMaker2` defaults to the Kafka `4.2` runtime image even when a cluster also hosts Kafka `3.8.1` brokers.
+
+## Lifecycle and Upgrade Boundaries
+
+- **Start and Stop (`spec.pause`) is not supported for KRaft instances**: The one-click Stop/Start action applies only to retired Kafka `2.x` ZooKeeper StatefulSets and is a no-op on Kafka `3.8` / `4.2` KRaft NodePools. See [Start and Stop Instance](./functions/85-start-stop.mdx).
+- **Kafka minor version upgrades cannot be downgraded**: Upgrading an instance to a newer Kafka minor version (for example, `3.8` → `4.2`) automatically advances the cluster's KRaft `metadataVersion`; downgrading back to an earlier minor version is rejected by the Operator.
+- **KRaft migration is irreversible**: Once an instance is migrated from ZooKeeper to KRaft, rolling back to ZooKeeper is not supported.
+
+## Scaling, Storage, and Scheduling Boundaries
+
+- **No automatic partition rebalancing on broker scale-out**: Adding brokers increases cluster capacity for **new** topics and partitions, but existing topic partitions remain on the original brokers until you explicitly reassign them. Cruise Control auto-rebalancing is not enabled by default. See [Scaling, Sizing, and Rebalancing](./how_to/10-spec-scaling.mdx).
+- **Broker scale-in requires draining partitions first**: Before reducing `spec.replicas`, all partition replicas hosted on the highest-ID broker(s) being removed must be moved to remaining brokers.
+- **Partition count cannot be reduced**: Kafka allows increasing a topic's partition count only; shrinking partitions requires creating a new topic and migrating data.
+- **Topic replication factor is immutable after creation**: Changing a topic's replication factor after creation is not supported via `RdsTopic` edits and requires manual partition reassignment.
+- **PVC storage can expand but cannot shrink**: Online volume expansion requires a `StorageClass` with `allowVolumeExpansion: true`. Shrinking `spec.storage.size` or `spec.controller.storage.size` is rejected by Kubernetes.
+- **No automatic Pod migration when updating scheduling rules**: Updating node labels or tolerations does not migrate existing bound PVCs/Pods to different nodes. The updated eligible node set must remain a superset of the nodes currently hosting the instance's Pods.
+- **Default hard Pod Anti-Affinity**: Broker Pods (and Controller Pods in Dedicated mode) enforce `requiredDuringSchedulingIgnoredDuringExecution` anti-affinity on `kubernetes.io/hostname`. A 3-broker instance requires at least 3 schedulable worker nodes unless custom affinity is explicitly configured.
+
+## Security and Access Boundaries
+
+- **Manage listeners through `RdsKafka` only**: The `kafka-manager` reconciler rebuilds `Kafka.spec.kafka.listeners` on every reconcile. Direct edits to the underlying Strimzi `Kafka` CR are overwritten.
+- **Simple authorization requires authenticated listeners**: When `spec.kafka.authorization.type: simple` is enabled, any client connecting over an unauthenticated listener becomes `User:ANONYMOUS` and is denied every operation.
+- **NodePort swaps cannot happen in one step**: Two ports cannot be exchanged directly in a single update; move one to an unused port first, then assign the freed port.
+- **`autoConfigAlternativeNames` on existing instances**: Enabling `autoConfigAlternativeNames: true` on an already running instance can leave it in `Updating` without taking effect; configure it at creation time or use explicit `advertisedHost` / `alternativeNames` instead. See [Configuring Access](./how_to/20-connect.mdx#option-3-synchronize-node-addresses-automatically).
+
+## Data Synchronization (MirrorMaker 2) Boundaries
+
+- **`sync.topic.acls.enabled` is forced to `false`**: When User Operator is enabled on the target cluster, ACLs are managed declaratively via `RdsKafkaUser` and cannot be synced automatically by MirrorMaker 2.
+- **Asynchronous replication and at-least-once offset sync**: Consumer group offset synchronization runs periodically (default 60s), so clients failing over to the target cluster may re-consume a small window of already-processed messages.
+- **No automatic active-active failover**: Cross-cluster failover requires operator intervention to redirect producers and consumers.
+
+## Observability Boundaries
+
+- **Prometheus keep-list filtering**: The managed `ServiceMonitor` (`kafka-service-monitor` in `kafka-system`) applies a `metricRelabelings` `keep` filter. Metrics outside that list are dropped by the platform Prometheus scrape unless you configure a separate scrape job. See [Monitoring and Alerts](./functions/75-monitor.mdx).

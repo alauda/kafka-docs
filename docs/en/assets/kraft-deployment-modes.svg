@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 430" width="1200" height="430" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <defs>
+    <filter id="shadow2" x="-2%" y="-2%" width="104%" height="106%">
+      <feDropShadow dx="0" dy="1" stdDeviation="2" flood-color="#0F172A" flood-opacity="0.06"/>
+    </filter>
+  </defs>
+
+  <rect x="0" y="0" width="1200" height="430" fill="#FFFFFF" rx="8"/>
+
+  <!-- Title -->
+  <text x="36" y="38" font-size="19" font-weight="700" fill="#0F172A">KRaft Deployment Topologies: Dedicated vs. Combined (Shared)</text>
+  <text x="36" y="59" font-size="12.5" fill="#475569">Both topologies run on KafkaNodePools reconciled from RdsKafka; choose based on cluster scale and resource isolation needs</text>
+
+  <!-- LEFT: Dedicated Mode -->
+  <rect x="36" y="80" width="552" height="320" rx="10" fill="#F8FAFC" stroke="#2563EB" stroke-width="1.6"/>
+  <rect x="36" y="80" width="552" height="44" rx="10" fill="#EFF6FF"/>
+  <rect x="36" y="114" width="552" height="10" fill="#EFF6FF"/>
+  <text x="56" y="107" font-size="14" font-weight="700" fill="#1D4ED8">Dedicated Mode (Recommended for Production)</text>
+  <text x="570" y="107" font-size="11" font-weight="600" fill="#2563EB" text-anchor="end">2 NodePools</text>
+
+  <!-- Dedicated Controller Pool -->
+  <rect x="56" y="140" width="244" height="176" rx="8" fill="#F0FDFA" stroke="#14B8A6" stroke-width="1.4"/>
+  <text x="178" y="162" font-size="12" font-weight="700" fill="#0F766E" text-anchor="middle">Controller Pool</text>
+  <text x="178" y="178" font-size="10.5" fill="#0D9488" text-anchor="middle">spec.controller.roles: [controller]</text>
+  <rect x="72" y="190" width="212" height="32" rx="5" fill="#FFFFFF" stroke="#0D9488" stroke-width="1.2" filter="url(#shadow2)"/>
+  <text x="178" y="210" font-size="11.5" font-weight="600" fill="#0F172A" text-anchor="middle">controller-0 (Active) + PVC</text>
+  <rect x="72" y="230" width="212" height="32" rx="5" fill="#FFFFFF" stroke="#14B8A6" stroke-width="1.1"/>
+  <text x="178" y="250" font-size="11.5" fill="#334155" text-anchor="middle">controller-1 (Standby) + PVC</text>
+  <rect x="72" y="270" width="212" height="32" rx="5" fill="#FFFFFF" stroke="#14B8A6" stroke-width="1.1"/>
+  <text x="178" y="290" font-size="11.5" fill="#334155" text-anchor="middle">controller-2 (Standby) + PVC</text>
+
+  <!-- Dedicated Broker Pool -->
+  <rect x="324" y="140" width="244" height="176" rx="8" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.4"/>
+  <text x="446" y="162" font-size="12" font-weight="700" fill="#1D4ED8" text-anchor="middle">Broker Pool</text>
+  <text x="446" y="178" font-size="10.5" fill="#2563EB" text-anchor="middle">spec.replicas: 3+ (roles: [broker])</text>
+  <rect x="340" y="190" width="212" height="32" rx="5" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.2" filter="url(#shadow2)"/>
+  <text x="446" y="210" font-size="11.5" font-weight="600" fill="#0F172A" text-anchor="middle">broker-0 (Data) + PVC</text>
+  <rect x="340" y="230" width="212" height="32" rx="5" fill="#FFFFFF" stroke="#60A5FA" stroke-width="1.1"/>
+  <text x="446" y="250" font-size="11.5" fill="#334155" text-anchor="middle">broker-1 (Data) + PVC</text>
+  <rect x="340" y="270" width="212" height="32" rx="5" fill="#FFFFFF" stroke="#60A5FA" stroke-width="1.1"/>
+  <text x="446" y="290" font-size="11.5" fill="#334155" text-anchor="middle">broker-2 (Data) + PVC</text>
+
+  <text x="56" y="342" font-size="11.5" fill="#334155">• Metadata quorum is isolated from broker disk I/O and GC pauses</text>
+  <text x="56" y="362" font-size="11.5" fill="#334155">• Scale brokers horizontally without changing the 3-node controller quorum</text>
+  <text x="56" y="382" font-size="11.5" fill="#334155">• Independent CPU, memory, and storage sizing per role</text>
+
+  <!-- RIGHT: Combined Mode -->
+  <rect x="612" y="80" width="552" height="320" rx="10" fill="#F8FAFC" stroke="#0D9488" stroke-width="1.6"/>
+  <rect x="612" y="80" width="552" height="44" rx="10" fill="#F0FDFA"/>
+  <rect x="612" y="114" width="552" height="10" fill="#F0FDFA"/>
+  <text x="632" y="107" font-size="14" font-weight="700" fill="#0F766E">Combined (Shared) Mode (Small / Dev Clusters)</text>
+  <text x="1146" y="107" font-size="11" font-weight="600" fill="#0D9488" text-anchor="end">1 Shared Pool (+ optional brokers)</text>
+
+  <!-- Shared Pool -->
+  <rect x="632" y="140" width="318" height="176" rx="8" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.4"/>
+  <text x="791" y="162" font-size="12" font-weight="700" fill="#0F766E" text-anchor="middle">Controller + Broker Shared Pool</text>
+  <text x="791" y="178" font-size="10.5" fill="#0D9488" text-anchor="middle">spec.controller.roles: [controller, broker] · replicas: 3</text>
+
+  <rect x="648" y="190" width="286" height="32" rx="5" fill="#FFFFFF" stroke="#0D9488" stroke-width="1.2" filter="url(#shadow2)"/>
+  <text x="791" y="210" font-size="11.5" font-weight="600" fill="#0F172A" text-anchor="middle">node-0 (Active Controller + Broker) + PVC</text>
+  <rect x="648" y="230" width="286" height="32" rx="5" fill="#FFFFFF" stroke="#14B8A6" stroke-width="1.1"/>
+  <text x="791" y="250" font-size="11.5" fill="#334155" text-anchor="middle">node-1 (Controller + Broker) + PVC</text>
+  <rect x="648" y="270" width="286" height="32" rx="5" fill="#FFFFFF" stroke="#14B8A6" stroke-width="1.1"/>
+  <text x="791" y="290" font-size="11.5" fill="#334155" text-anchor="middle">node-2 (Controller + Broker) + PVC</text>
+
+  <!-- Optional Additional Broker Pool -->
+  <rect x="966" y="140" width="178" height="176" rx="8" fill="#EFF6FF" stroke="#93C5FD" stroke-width="1.3" stroke-dasharray="5 3"/>
+  <text x="1055" y="162" font-size="12" font-weight="700" fill="#1E40AF" text-anchor="middle">Optional Extra Brokers</text>
+  <text x="1055" y="178" font-size="10.5" fill="#3B82F6" text-anchor="middle">spec.replicas: 0 or N</text>
+  <rect x="980" y="202" width="150" height="44" rx="5" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.1"/>
+  <text x="1055" y="221" font-size="11" font-weight="600" fill="#334155" text-anchor="middle">broker-N (optional)</text>
+  <text x="1055" y="237" font-size="10" fill="#64748B" text-anchor="middle">roles: [broker] only</text>
+  <text x="1055" y="276" font-size="10.5" fill="#475569" text-anchor="middle">Set spec.replicas: 0</text>
+  <text x="1055" y="292" font-size="10.5" fill="#475569" text-anchor="middle">for pure 3-pod setup</text>
+
+  <text x="632" y="342" font-size="11.5" fill="#334155">• Half the Pods and PVCs of Dedicated Mode (3 Pods vs. 6 Pods)</text>
+  <text x="632" y="362" font-size="11.5" fill="#334155">• Broker I/O spikes or disk exhaustion can impact KRaft controller quorum</text>
+  <text x="632" y="382" font-size="11.5" fill="#334155">• Suitable for dev/test, staging, or lightweight clusters</text>
+</svg>

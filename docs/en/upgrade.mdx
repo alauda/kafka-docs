@@ -3,88 +3,147 @@ weight: 16
 i18n:
   title:
     en: Upgrade
+    zh: 升级
+title: Upgrade
 ---
 
 # Upgrade
 
-<Directive type="note">
+This guide covers upgrading the **Alauda Data Services Streaming E1 Operator** to **`v4.4.0`**, including version compatibility, pre-upgrade checks, OLM upgrade steps, and post-upgrade verification.
 
-This document provides the upgrade path principles and supported version compatibility for Alauda Data Services Streaming E1.
+For upgrading an individual Kafka instance's runtime version (for example, `3.8.1` to `4.2.2`) or applying instance patch updates after the Operator is upgraded, see [Upgrade a Kafka Instance](./how_to/30-upgrade.mdx).
+
+## Compatibility Matrix \{#compatibility-matrix}
+
+| Product Version | Supported Upgrade From | Supported Kafka Versions | Mode | Strimzi Base | ACP Version | Minimum Kubernetes |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **`v4.4.x`** | **`v4.1.x` – `v4.3.x`** (KRaft only) | **`4.2.2` (default)**, **`3.8.1-alauda.12`** (KRaft) | KRaft only | `0.51.0` | **`v4.1`, `v4.2`, `v4.3`, `v4.4`, `v4.5`** | **`1.30+`** |
+| `v4.3.x` | `v4.2.x` | `4.2.0` | KRaft only | `0.48.0` | `v4.1`, `v4.2`, `v4.3`, `v4.4`, `v4.5` | `1.27+` |
+| `v4.2.x` | `v4.1.x` (KRaft only) | `4.1.1`, `4.1.2` | KRaft only | `0.48.0` | `v4.1`, `v4.2` | `1.27+` |
+| `v4.1.x` | `v4.0.x` | `3.8.1`, `2.8.2` (with Kafka 2 Operator) | ZooKeeper & KRaft | `0.44.x` | `v4.1`, `v4.2` | `1.25+` |
+| `v4.0.x` | `v3.18.x` | `3.8.1`, `2.8.2` (with Kafka 2 Operator) | ZooKeeper & KRaft | `0.44.x` | `v4.0` | `1.25+` |
+
+<Directive type="note" title="Direct Upgrade Baseline and 3.8.1-alauda.12 Distribution">
+- **Direct upgrade baseline**: Direct upgrades to `v4.4.0` are supported only from **`v4.1.x` and later** (`v4.1.x`, `v4.2.x`, or `v4.3.x`) with all instances in KRaft mode. Clusters on `v4.0.x` or earlier must first upgrade to `v4.1.x` and complete ZooKeeper-to-KRaft migration before upgrading to `v4.4.0`.
+- **About `3.8.1-alauda.12`**: Unlike the upstream community `3.8.1` shipped in `v4.1.x`, `v4.4.0`'s `3.8.1-alauda.12` is a production distribution built from Apache Kafka `3.8.1` with **13 security patches (14 CVEs)** and **13 KRaft stability backports** (not a pre-release build). Kubernetes CR fields (`Kafka.spec.kafka.version` and `ImageVersion`) keep `3.8.1` (and `RdsKafka.spec.version` uses `"3.8"`), while running brokers report `3.8.1-alauda.12`.
 </Directive>
 
-## Compatibility Matrix
+## What Changes in v4.4.0 \{#what-changes-in-v440}
 
-The table below lists supported versions of the Alauda Data Services Streaming E1 and its key components:
+Review these architectural and compatibility changes before upgrading to `v4.4.0`:
 
-| Alauda Kafka Version |  Kafka Versions                | Mode Support        | Kubernetes Versions |
-|:--------------------:|:------------------------------:|:-------------------:|:-------------------:|
-| v4.3.x               | 4.2.0                          | KRaft               | 1.27+               |
-| v4.2.x               | 4.1.2                          | KRaft               | 1.27+               |
-| v4.1.x               | 3.8.1, 2.8.2 (with Kafka 2 Operator) | ZooKeeper & KRaft   | 1.25+               |
-| v4.0.x               | 3.8.1, 2.8.2 (with Kafka 2 Operator) | ZooKeeper & KRaft   | 1.25+               |
+1. **ACP `4.1+` is required**: Upgrade Alauda Container Platform (ACP) to **`4.1` or later** before upgrading Alauda Data Services Streaming E1 to `v4.4.0`.
+2. **KRaft-only — no ZooKeeper or Kafka 2.x**:
+   - Any instance still running in ZooKeeper mode **must** be migrated to KRaft mode on **`v4.1.x`** before upgrading to `v4.2.x` or later. See [Migrate from ZooKeeper to KRaft Mode](./how_to/50-migrate-to-kraft.mdx).
+   - Kafka `2.x` instances have no in-place upgrade path to `v4.4.0`; migrate data to a new `v4.4.0` instance using [Data Synchronization](./functions/100-data-sync.mdx).
+3. **Supported source upgrade paths into `v4.4.0`**:
 
-<Directive type="tip" title="Important Notes">
-- **v4.2.x and later only support KRaft mode**: ZooKeeper mode has been completely removed. All instances must be running in KRaft mode before upgrading to v4.2.x or later.
-- **Migration requirement**: If you have instances in ZooKeeper mode, you must migrate them to KRaft mode using the v4.1.x operator before upgrading to v4.2.x or later.
-- **Kafka 2 Operator is no longer supported**: v4.2.x and later do not support the Alauda build of Kafka 2 Operator or Kafka 2.x instances.
-- **Kafka 4.2.0 requires Alauda Container Platform Data Services RDS Framework 4.2.2 or later**: Upgrade RDS Framework before rolling Kafka instances to Kafka 4.2.0.
-- **Irreversible**: Once migrated to KRaft mode, rolling back to ZooKeeper mode is not supported.
+   | Source Operator | Source Kafka Runtime | Behavior After Upgrading to `v4.4.0` |
+   | :--- | :--- | :--- |
+   | `v4.3.x` | `4.2.0` (KRaft) | Advances patch within the `4.2` line to `4.2.2`. |
+   | `v4.2.x` | `4.1.1` / `4.1.2` (KRaft) | `v4.4.0` does not ship `4.1.x` images; instances transition to `4.2.2` under your instance upgrade policy. Plan this binary transition before upgrading. |
+   | `v4.1.x` | `3.8.1` (KRaft) | Can remain on the `3.8` line (refreshed to `3.8.1-alauda.12`; `Kafka.spec.kafka.version` remains `3.8.1`) or upgrade later to `4.2.2`. Instances still on `3.8.0` or ZooKeeper must complete preparation on `v4.1.x` first. |
+
+4. **Strimzi `0.51.0` `KafkaUser` ACL compatibility**:
+   - **`RdsKafkaUser` resources require no manual edit**: the public `RdsKafkaUser` API keeps scalar `operation`, and `kafka-manager` automatically translates it to Strimzi `0.51.0`'s plural `operations` array during normal reconciliation.
+   - **Standalone community `KafkaUser` resources** (created directly via `kafka.strimzi.io`, not through `RdsKafkaUser`) **must** be updated from `acls[].operation` to `acls[].operations` before upgrading to `v4.4.0`.
+5. **Controller / Exporter / Entity Operator pod restarts during Operator upgrade**:
+   - Upgrading the Operator replaces the `kafka-manager` container (from `rds-operator` to `kafka-operator`) and updates the `crVersion` label on the Entity Operator and Kafka Exporter templates, restarting those support pods.
+   - When `spec.upgradeOption.autoUpgrade` is omitted or `true`, broker and controller pods roll sequentially to pick up the new runtime images (`4.2.2` or `3.8.1-alauda.12`). Plan the Operator upgrade in a maintenance window.
+
+## Prerequisites and Pre-Upgrade Checks \{#prerequisites}
+
+Complete all checks before approving the Operator upgrade:
+
+1. **Verify ACP version is `4.1+`**:
+   In the ACP Web Console, check the platform version under **Administrator** > **Platform** (or verify on the `global` cluster that your ACP version is **`4.1` or later**).
+2. **Verify all `RdsKafka` instances are `KRaft` and `Active`**:
+   ```bash
+   kubectl get rdskafka -A -o custom-columns="NAMESPACE:.metadata.namespace,NAME:.metadata.name,VERSION:.spec.version,MODE:.spec.mode,PHASE:.status.phase,AUTO_UPGRADE:.spec.upgradeOption.autoUpgrade"
+   ```
+   Every instance must show `MODE=KRaft` and `PHASE=Active`. Do not upgrade if any instance is `Zookeeper`, `Failed`, `Updating`, or `Migrating`.
+3. **Check for standalone community `KafkaUser` CRs** not owned by `RdsKafkaUser`:
+   ```bash
+   kubectl get kafkauser -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{"\t"}rdsspec={.metadata.annotations.rdsspec}{"\n"}{end}'
+   ```
+   For any `KafkaUser` with an empty `rdsspec` annotation, inspect its `spec.authorization.acls` and migrate scalar `operation` fields to `operations: [<op>]` before upgrading.
+4. **Verify partition health (no offline or under-replicated partitions)**:
+   Check the Monitoring dashboard or run `kafka-topics.sh --describe --under-replicated-partitions` (see [Under-Replicated and Offline Partitions](./trouble_shooting/20-partitions-and-isr.mdx)).
+5. **Ensure sufficient cluster resources and RDS Framework version**:
+   Confirm worker nodes have spare CPU/memory for rolling restarts, and upgrade **Alauda Container Platform Data Services RDS Framework** to `v4.2.2+` (`v4.4.0` recommended) if the Web Console is installed.
+6. **Optional — Run the read-only preflight checker**:
+   The `v4.4.0` `kafka-operator` image ships `/kafka-preflight` to audit package identity, CRD storage versions, binary/metadata compatibility, and finalized KRaft features before cutover:
+   ```bash
+   /kafka-preflight --kubeconfig <kubeconfig> --context <context> \
+     --namespace <instance-namespace> --operator-namespace kafka-system
+   ```
+   Review the status (`READY`, `PREPARATION_REQUIRED`, or `BLOCKED`) and resolve any `BLOCKED` items before proceeding.
+
+## Upgrade the Operator
+
+### Step 1: Upload the `v4.4.0` Package
+
+1. Download the `Alauda Data Services Streaming E1` `v4.4.0` package to a node with access to your ACP cluster.
+2. Upload the package to the target cluster using `violet`. See <ExternalSiteLink name="acp" href="extend/upload_package.html" children="Upload Packages" />.
+
+### Step 2: Execute the Subscription Upgrade
+
+The upgrade behavior depends on the Subscription's `installPlanApproval` strategy:
+
+- **Automatic**: OLM installs `v4.4.0` immediately after the package is published to the catalog.
+- **Manual (Recommended)**: Approve the generated `InstallPlan` during your maintenance window.
+
+<Tabs>
+  <Tab label="CLI">
+    ```bash
+    # 1. Inspect the installed vs. pending CSV on the Subscription
+    kubectl -n kafka-system get subscriptions.operators.coreos.com strimzi-kafka-operator \
+      -o go-template='{{ printf "Installed: %s\nCurrent:   %s\n" .status.installedCSV .status.currentCSV }}'
+
+    # 2. Find the pending InstallPlan name
+    INSTALL_PLAN=$(kubectl -n kafka-system get subscriptions.operators.coreos.com strimzi-kafka-operator \
+      -o jsonpath='{.status.installplan.name}')
+    echo "InstallPlan: $INSTALL_PLAN"
+
+    # 3. Review the resources that will be updated before approving
+    kubectl -n kafka-system get installplan "$INSTALL_PLAN" -o jsonpath='{.spec.clusterServiceVersionNames}{"\n"}'
+
+    # 4. Approve the InstallPlan
+    kubectl -n kafka-system patch installplan "$INSTALL_PLAN" \
+      --type=merge -p '{"spec":{"approved":true}}'
+    ```
+  </Tab>
+  <Tab label="Web Console">
+    1. Switch to **Administrator** > **Marketplace** > **OperatorHub**.
+    2. Select the target cluster and open the **Alauda Data Services Streaming E1** detail page.
+    3. Click **Upgrade** (or **Confirm** in the **New Version Detected** banner), review the version changes, and confirm to start the Operator upgrade.
+  </Tab>
+</Tabs>
+
+For additional OLM upgrade details, refer to <ExternalSiteLink name="acp" href="extend/operator.html" children="Operator Management" />.
+
+## Post-Upgrade Verification
+
+Wait for the CSV, Operator pods, aggregated API server, and managed instances to converge:
+
+```bash
+# 1. Confirm CSV reached Succeeded
+kubectl -n kafka-system get csv | grep strimzi-kafka-operator
+
+# 2. Confirm both containers in strimzi-cluster-operator are Ready
+kubectl -n kafka-system get pods -l name=strimzi-cluster-operator
+
+# 3. Confirm kafka-apiserver APIService is Available
+kubectl get apiservice v1alpha1.kafka.middleware.alauda.io
+
+# 4. Confirm ImageVersion lists v4.4.0 runtimes (4.2.2 and 3.8.1)
+kubectl get imageversion | grep kafka
+
+# 5. Confirm all RdsKafka instances and underlying Kafka CRs are healthy
+kubectl get rdskafka -A
+kubectl get kafka -A
+```
+
+<Directive type="note" title="Next Step: Instance-Level Upgrades">
+If your instances use `spec.upgradeOption.autoUpgrade: false` (manual instance upgrades), or if you are upgrading a `3.8.1` instance to `4.2.2`, proceed to [Upgrade a Kafka Instance](./how_to/30-upgrade.mdx).
 </Directive>
-
-## Prerequisites
-
-Before initiating an upgrade, please ensure the following:
-
-1. **Version Compatibility**: Your current version falls within a supported upgrade path.
-2. **Component Health**: Kafka instances are in a `Ready` state.
-3. **Resource Availability**: The cluster has sufficient resources to support the upgrade process.
-4. **RDS Framework Version for v4.3.x**: Ensure Alauda Container Platform Data Services RDS Framework is version 4.2.2 or later before upgrading Kafka instances to Kafka 4.2.0.
-5. **KRaft Mode Verification**:  Verify that all rdskafka instances have `spec.mode` set to `KRaft`.
-   - You can use the following command to check the mode of all Kafka instances:
-     ```bash
-     kubectl get rdskafka -A -o custom-columns="NAME:.metadata.name,NAMESPACE:.metadata.namespace,MODE:.spec.mode,PHASE:.status.phase"
-     ```
-   - If any instance is **not in KRaft mode** , you **must** migrate it to KRaft mode using the v4.1.x operator before upgrading to v4.2.x or later.
-   - The v4.2.x and later operators do not support ZooKeeper mode and will not handle migration from ZooKeeper to KRaft.
-   - A migration plan from ZooKeeper mode to Kraft mode is available ([migrate to kraft](../how_to/50-migrate-to-kraft.mdx)).
-
-For version-specific changes, new features, and deprecations, see the 📝 **[Release Notes](./release_notes.mdx)**.
-
-## Upgrade Path Guidelines
-
-### Consecutive Upgrade (Recommended)
-- **Description**: Upgrade step-by-step through consecutive minor versions.
-- **Example**: `4.1.x → 4.2.x → 4.3.x`
-
-### Patch-Level Upgrade
-- **Description**: Upgrades between any patch versions within the same minor version are fully compatible and can be performed directly.
-- **Example**: `4.1.0 → 4.1.x`
-
-### Kafka Version Alignment
-- **Description**: Ensure Kafka version upgrades follow the operator's compatibility matrix.
-- **Example**:
-  - Alauda Data Services Streaming E1 `4.3.x` supports Kafka `4.2.0`.
-  - Alauda Data Services Streaming E1 `4.2.x` supports Kafka `4.1.2`.
-  - Alauda Data Services Streaming E1 `4.1.x` supports Kafka `3.8.1` or Kafka `2.8.2` (with the Kafka 2 Operator).
-
-### Special Note for v4.2.x and Later Upgrades
-- **KRaft Mode Requirement**: All instances must be in KRaft mode before upgrading to v4.2.x or later.
-- **Kafka 2 Operator Removal**: Kafka 2.x instances and the Alauda build of Kafka 2 Operator are not supported in v4.2.x or later.
-- **Migration Path**: If you have instances in ZooKeeper mode:
-  1. Stay on v4.1.x operator
-  2. Migrate all instances to KRaft mode using the migration procedure
-  3. Verify all instances are running successfully in KRaft mode
-  4. Upgrade operator to v4.2.x or later
-- **No Rollback to ZooKeeper**: Once migrated to KRaft mode, rolling back to ZooKeeper mode is not supported.
-
-### Special Note for v4.3.x Upgrade
-- **Kafka Runtime Upgrade**: v4.3.x supports Kafka `4.2.0`. Existing Kafka instances should be upgraded after the operator is healthy and the instance upgrade strategy allows it.
-- **RDS Framework Requirement**: Kafka `4.2.0` support depends on Alauda Container Platform Data Services RDS Framework `4.2.2` or later. Verify the RDS Framework version before rolling Kafka instances to `4.2.0`.
-- **Recommended Path**: Upgrade from `4.2.x` to `4.3.x` first, verify operator and instance health, then roll Kafka instances to `4.2.0`.
-
-## Upgrade strategy
-
-Alauda Data Services Streaming E1 will execute upgrades based on the configured upgrade strategy:
-
-* **Automatic** : Auto-upgrades are triggered immediately upon detecting new component versions.
-* **Manual** : Requires manual approval before initiating the upgrade process.

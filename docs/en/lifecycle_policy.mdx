@@ -1,36 +1,63 @@
 ---
 weight: 14
+i18n:
+  title:
+    en: Lifecycle Policy
+    zh: 生命周期策略
+title: Lifecycle Policy
 ---
 
 # Lifecycle Policy
 
-## Version Lifecycle Timeline
+Starting with **`v4.4.0`**, Alauda Data Services Streaming E1 transitions from a short rolling support window to a predictable **2-year support lifecycle** per minor release: **1 year of Active (Full) Support** followed by **1 year of Maintenance Support**.
 
-Below is the lifecycle schedule for released versions of the Alauda Data Services Streaming E1:
+## Support Model (v4.4.0 and Later) \{#support-model}
 
-| Alauda Data Services Streaming E1 Version | Release Date | End of Support                                        |
-|:------------------------------------------:|:------------:|:-----------------------------------------------------:|
-| v4.3.x                                     | 2026-06-01   | Supported until 1 month post-release of the next version|
-| v4.2.x                                     | 2026-02-06   | Supported until 1 month post-release of the next version|
-| v4.1.x                                     | 2025-08-18   | Supported until 1 month post-release of v4.2.x plus 1 month|
+Alauda Data Services Streaming E1 follows a unified release cadence (~12 months between minor releases) without separate LTS and non-LTS tracks—every minor release receives the same two-phase support window:
 
+| Phase | Duration | Scope of Support | Patch Cadence |
+| :--- | :--- | :--- | :--- |
+| **Active (Full) Support** | **1 year** from GA | Bug fixes, critical and important security vulnerability (CVE) patches, upstream Kafka/Strimzi security backports, and upgrade assistance. | Monthly patch window (skipped if no qualifying fixes exist). |
+| **Maintenance Support** | **1 year** following Active Support | Critical production blockers, upgrade-path blockers, and major security fixes only. No new features or default Kafka runtime changes. | On-demand (no regular monthly window). |
+| **End of Support (EOS)** | After Maintenance Support ends | No further patches, security updates, or technical support. Upgrade to a supported release before EOS. | None. |
 
-## Release Policy
+<Directive type="note" title="Emergency Security Patches">
+Critical, exploitable vulnerabilities or severe data-loss / consistency defects affecting a supported version are delivered as emergency patches outside the regular monthly window.
+</Directive>
 
-The Alauda Data Services Streaming E1 follows a **rolling support model**:
+## Version Lifecycle Timeline \{#version-lifecycle-timeline}
 
-- The life cycles of different major versions are independent of each other, and there may be multiple major versions in maintenance simultaneously.
-- Each minor version remains supported **until the next minor version is officially released plus 1 month**. This is done by releasing patches that apply to each supported minor version.
+| Product Version | Supported Kafka Runtimes | Support Model | Release Date | End of Active Support | End of Support (EOS) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`v4.4.x`** | `4.2.2` (default), `3.8.1-alauda.12` (KRaft) | 1 yr Active + 1 yr Maintenance | 2026-12 | 1 year after GA (~2027-12) | 2 years after GA (~2028-12) |
+| **`v4.3.x`** | `4.2.0` (KRaft) | Legacy rolling | 2026-06-01 | — | **2–3 months after `v4.4.0` GA** |
+| **`v4.2.x`** | `4.1.2` (KRaft) | Legacy rolling | 2026-02-06 | — | End of Support |
+| **`v4.1.x`** | `3.8.1`, `2.8.2` (Kafka 2 Operator) | Legacy rolling | 2025-08-18 | — | End of Support |
 
+<Directive type="warning" title="v4.3.x Retirement Window">
+`v4.3.x` is the last release under the legacy rolling model and **will no longer be maintained 2 to 3 months after `v4.4.0` is released**. Plan your upgrade from `v4.3.x` to `v4.4.0` within this window. See [Upgrade](./upgrade.mdx) for prerequisites and steps.
+</Directive>
 
-## Maintenance Policy
+## Compatibility and Support Matrix \{#compatibility-and-support-matrix}
 
-Alauda provides maintenance support for the Alauda Data Services Streaming E1 based on its rolling support model.
+The following table shows the compatibility matrix between **Alauda Data Services Streaming E1** (`strimzi-kafka-operator`), Kafka runtime versions, and **Alauda Container Platform (ACP)** versions:
 
-During the support period of each version, Alauda provides the following services:
+| Alauda Data Services Streaming E1 Version | Kafka Versions | ACP Version |
+| :--- | :--- | :--- |
+| **`v4.4.x`** | `4.2.2` (default), `3.8.1-alauda.12` (KRaft) | `v4.1`, `v4.2`, `v4.3`, `v4.4`, `v4.5` |
+| `v4.3.x` | `4.2.0` (KRaft) | `v4.1`, `v4.2`, `v4.3`, `v4.4`, `v4.5` |
+| `v4.2.x` | `4.1.1`, `4.1.2` (KRaft) | `v4.1`, `v4.2` |
+| `v4.1.x` | `3.8.1`, `2.8.2` (with Kafka 2 Operator) | `v4.1`, `v4.2` |
+| `v4.0.x` | `3.8.1`, `2.8.2` (with Kafka 2 Operator) | `v4.0` |
 
-- **Security Updates**: Regular patches and updates in line with Alauda security standards.
-- **Bug Fixes**: Timely fixes for critical and major issues, aligned with upstream Kafka community fixes.
-- **Upgrade Assistance**: Guidance and support for smooth upgrades between the Alauda Data Services Streaming E1 versions.
-- **Regular Maintenance**: Periodic updates to ensure the operator remains stable and compatible with the Kubernetes ecosystem.
+<Directive type="note">
+For supported Operator upgrade paths and underlying Kubernetes / Strimzi version details, see [Upgrade — Compatibility Matrix](./upgrade.mdx#compatibility-matrix).
+</Directive>
 
+## Kafka Runtime Support Policy
+
+The product ships curated Kafka runtime images packaged with the Operator rather than arbitrary upstream Kafka releases:
+
+- **Latest verified patch per minor**: In `v4.4.0`, each offered Kafka minor ships a single verified runtime (`4.2.2` as default and `3.8.1-alauda.12` as optional). New instances can only deploy versions advertised by the cluster's current `ImageVersion` (`4.2.2` and `3.8.1`).
+- **Alauda-maintained `3.8` distribution (`3.8.1-alauda.12`)**: Built from Apache Kafka `3.8.1` with **13 security patches (14 CVEs)** and **13 KRaft stability backports**—it is a production patched distribution, not a pre-release version. Kubernetes CR fields (`Kafka.spec.kafka.version`, `ImageVersion`) retain `3.8.1` and `RdsKafka.spec.version` uses `"3.8"`, while running brokers report `3.8.1-alauda.12`.
+- **Decoupled from ACP platform upgrades**: Product versions are decoupled from Alauda Container Platform (ACP) minor versions so routine ACP upgrades do not force simultaneous Kafka runtime changes.
