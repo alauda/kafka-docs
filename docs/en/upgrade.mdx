@@ -40,16 +40,17 @@ Review these architectural and compatibility changes before upgrading to `v4.4.0
 
    | Source Operator | Source Kafka Runtime | Behavior After Upgrading to `v4.4.0` |
    | :--- | :--- | :--- |
-   | `v4.3.x` | `4.2.0` (KRaft) | Advances patch within the `4.2` line to `4.2.2`. |
+   | `v4.3.x` | `4.2.0` (KRaft) | Advances patch within the `4.2` line to `4.2.2`: during the Operator upgrade under the Automatic upgrade policy, or when you upgrade the instance under the Manual upgrade policy. |
    | `v4.2.x` | `4.1.1` / `4.1.2` (KRaft) | `v4.4.0` does not ship `4.1.x` images; instances transition to `4.2.2` under your instance upgrade policy. Plan this binary transition before upgrading. |
-   | `v4.1.x` | `3.8.1` (KRaft) | Can remain on the `3.8` line (refreshed to `3.8.1-alauda.12`; `Kafka.spec.kafka.version` remains `3.8.1`) or upgrade later to `4.2.2`. Instances still on `3.8.0` or ZooKeeper must complete preparation on `v4.1.x` first. |
+   | `v4.1.x` | `3.8.1` (KRaft) | Can remain on the `3.8` line (refreshed to `3.8.1-alauda.12` under the same policy rule as `v4.3.x`; `Kafka.spec.kafka.version` remains `3.8.1`) or upgrade later to `4.2.2`. Instances still on `3.8.0` or ZooKeeper must complete preparation on `v4.1.x` first. |
 
 4. **Strimzi `0.51.0` `KafkaUser` ACL compatibility**:
    - **`RdsKafkaUser` resources require no manual edit**: the public `RdsKafkaUser` API keeps scalar `operation`, and `kafka-manager` automatically translates it to Strimzi `0.51.0`'s plural `operations` array during normal reconciliation.
    - **Standalone community `KafkaUser` resources** (created directly via `kafka.strimzi.io`, not through `RdsKafkaUser`) **must** be updated from `acls[].operation` to `acls[].operations` before upgrading to `v4.4.0`.
-5. **Controller / Exporter / Entity Operator pod restarts during Operator upgrade**:
-   - Upgrading the Operator replaces the `kafka-manager` container (from `rds-operator` to `kafka-operator`) and updates the `crVersion` label on the Entity Operator and Kafka Exporter templates, restarting those support pods.
-   - When `spec.upgradeOption.autoUpgrade` is omitted or `true`, broker and controller pods roll sequentially to pick up the new runtime images (`4.2.2` or `3.8.1-alauda.12`). Plan the Operator upgrade in a maintenance window.
+5. **Pod restarts during the Operator upgrade depend on each instance's minor version upgrade policy**:
+   - Upgrading the Operator replaces its own pod, including the `kafka-manager` container (from `rds-operator` to `kafka-operator`).
+   - **Manual upgrade policy** (`spec.upgradeOption.autoUpgrade: false`): no broker, controller, Entity Operator, or Kafka Exporter pod restarts. The instance keeps its current Kafka runtime and stays managed by the new Operator until you upgrade it; see [Upgrade a Kafka Instance](./how_to/30-upgrade.mdx). That upgrade rolls the pods once.
+   - **Automatic upgrade policy** (`spec.upgradeOption.autoUpgrade` omitted or `true`): broker and controller pods roll sequentially to pick up the new runtime images (`4.2.2` or `3.8.1-alauda.12`), and the Entity Operator and Kafka Exporter pods are replaced. Plan the Operator upgrade in a maintenance window.
 
 ## Prerequisites and Pre-Upgrade Checks \{#prerequisites}
 
