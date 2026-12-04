@@ -1,23 +1,79 @@
 ---
 weight: 40
-sourceSHA: ea3f1bb9f7c269a70af69ada92ac090202083feec77ff9ed74d8d4c364dd5f76
 i18n:
   title:
+    en: Architecture
     zh: 架构
+title: Architecture
 ---
 
 # Architecture
 
-Alauda Data Services Streaming E1 leverages Kafka's distributed architecture to provide a proven high-availability solution, meeting enterprise requirements for high-throughput, reliable, and elastically scalable message queuing systems.
+Alauda Data Services Streaming E1 (`v4.4.0`) runs Apache Kafka exclusively in **KRaft mode** on Kubernetes, combining a dedicated Alauda control plane (`kafka-manager` and `kafka-apiserver`) with the Strimzi Cluster Operator (`0.51.0`).
 
-## KRaft Mode
+![Alauda Data Services Streaming E1 v4.4.0 control plane and data plane architecture](./assets/kraft-architecture.svg)
 
-KRaft mode is Kafka's next-generation metadata management system, which replaces ZooKeeper with Kafka's native Raft-based consensus protocol. This mode offers the following characteristics:
+## Control Plane Components \{#control-plane}
 
-- **Simplified Architecture**: Eliminates the external ZooKeeper dependency, reducing operational complexity.
-- **Enhanced Scalability**: Supports significantly more partitions (up to millions, compared to hundreds of thousands in ZooKeeper mode).
-- **Faster Controller Failover**: Achieves sub-second failover, a substantial improvement over ZooKeeper's multi-second failover latency.
-- **Stronger Consistency**: Ensures linearizable metadata operations, providing stronger consistency guarantees than the eventual consistency of ZooKeeper-based metadata.
-- **Flexible Deployment**: Supports both combined mode (unified processes acting as both brokers and controllers, suitable for small clusters) and dedicated mode (separate controller and broker processes, ideal for large-scale deployments).
+The Operator runs in `kafka-system` as a single Deployment (`strimzi-cluster-operator`) with two containers:
 
-![kafka kraft arch](./assets/kraft.png)
+| Component | Responsibility |
+| :--- | :--- |
+| **`kafka-manager`** | Reconciles public `middleware.alauda.io/v1` resources (`RdsKafka`, `RdsTopic`, `RdsKafkaUser`, `RdsMirrorMaker2`) into underlying Strimzi resources (`Kafka`, `KafkaNodePool`, `KafkaTopic`, `KafkaUser`, `KafkaMirrorMaker2`). Publishes the cluster's `ImageVersion` catalog (`4.2.2` and `3.8.1`), manages the Prometheus `ServiceMonitor`, and installs the Grafana `MonitorDashboard` resources. |
+| **`kafka-apiserver`** | Runs inside the `kafka-manager` process and serves the aggregated Kubernetes API `kafka.middleware.alauda.io/v1alpha1` on port `8443`. Handles broker-connected operations as subresources of `RdsKafka` (listing topics and partitions, expanding partitions, reassigning replicas, importing unmanaged topics, and querying consumer group offsets/lag) by connecting over the internal mTLS replication listener (`:9091`). |
+| **Strimzi Cluster Operator (`0.51.0`)** | Reconciles `v1beta2` Strimzi `Kafka` and `KafkaNodePool` CRs into `StrimziPodSet` workloads, PersistentVolumeClaims (PVCs), Kubernetes Services, Cluster CA / Clients CA Secrets, and orchestrates rolling updates and certificate renewals. |
+
+<Directive type="note" title="Rds* Resources Own Their Underlying Strimzi Resources">
+Always manage instances, topics, users, and MirrorMaker 2 pipelines through `RdsKafka`, `RdsTopic`, `RdsKafkaUser`, and `RdsMirrorMaker2`. Direct edits to generated `Kafka` or `KafkaNodePool` CRs are overwritten on the next reconcile.
+</Directive>
+
+## Data Plane Components \{#data-plane}
+
+Each `RdsKafka` instance deploys the following workloads into the user's namespace:
+
+| Workload | Role | Storage & Ports |
+| :--- | :--- | :--- |
+| **KRaft Controller `KafkaNodePool`** | Forms the Raft consensus quorum managing cluster metadata (`__cluster_metadata` topic). Must use an odd replica count (`3` or `5` in production; `1` for single-node dev/test). | Dedicated PVC per pod; Raft quorum port `9090` (mTLS). |
+| **Broker `KafkaNodePool`** | Stores topic partitions, serves producer and consumer traffic, and replicates data across brokers (ISR). | Dedicated PVC per pod; replication port `9091` (mTLS), client listeners `9092`/`9093`/`9094`, JMX metrics `9404`. |
+| **Entity Operator** | Two-container Deployment running **Topic Operator** (reconciles `KafkaTopic` CRs) and **User Operator** (reconciles `KafkaUser` CRs, SCRAM credentials, mTLS client certificates, and ACLs). | Stateless. |
+| **Kafka Exporter** | Lightweight Deployment exporting consumer group offsets, lag (`kafka_consumergroup_lag`, `kafka_consumergroup_lag_sum`), group member counts (`kafka_consumergroup_members`), and broker counts. | Stateless; Prometheus scrape port `9404`. |
+
+### Key Runtime Defaults
+
+- **JVM Heap vs. OS Page Cache**: When `jvmOptions` is omitted, the Operator automatically allocates **25% of the container memory limit** to the JVM heap (`-Xms`/`-Xmx`), leaving **75% for the Linux OS Page Cache** that Kafka relies on for zero-copy reads and sequential write buffering.
+- **Pod Anti-Affinity**: By default, broker pods enforce hard anti-affinity (`requiredDuringSchedulingIgnoredDuringExecution`) across `kubernetes.io/hostname`, and dedicated controller pods enforce the same across controllers so no two nodes of the same role share a Kubernetes worker host.
+- **Security Hardening**: Containers run non-root with `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`, and `RuntimeDefault` seccomp profile by default.
+- **Two Separate Certificate Authorities**: Every instance generates `<instance>-cluster-ca-cert` (signs broker certificates; clients trust this CA) and `<instance>-clients-ca-cert` (signs mTLS user certificates; brokers trust this CA).
+
+## Deployment Topologies \{#deployment-topologies}
+
+`RdsKafka` supports two KRaft role layouts (plus a single-node variant for non-production):
+
+![Comparison of KRaft Dedicated Mode and Combined Shared Mode deployment topologies](./assets/kraft-deployment-modes.svg)
+
+### Dedicated Mode (Recommended for Production)
+
+Sets `spec.controller.roles: [controller]` (`replicas: 3`) and `spec.replicas: 3` (or more) for a separate broker `KafkaNodePool`.
+
+- Isolates metadata Raft quorum latency from broker disk I/O bursts, network saturation, and JVM garbage collection.
+- Allows scaling broker count, CPU, memory, and disk capacity independently of the 3-node controller quorum.
+- Requires 6 Pods and 6 PVCs at minimum (3 controllers + 3 brokers).
+
+### Combined (Shared) Mode
+
+Sets `spec.controller.roles: [controller, broker]` (`replicas: 3`) and `spec.replicas: 0` (optionally adding extra broker-only pods by setting `spec.replicas > 0`).
+
+- Cuts minimum Pod and PVC footprint in half (3 Pods total instead of 6).
+- Because each pod runs both roles on the same CPU, memory, and disk, heavy broker I/O or disk exhaustion can degrade controller election and metadata operations.
+
+### Architecture Selection Guide \{#selection-guide}
+
+| Requirement | Dedicated Mode (3 Controllers + 3+ Brokers) | Combined / Shared Mode (3 Shared Nodes) | Single-Node (`1` Combined or `1+1`) |
+| :--- | :---: | :---: | :---: |
+| Production high availability & fault isolation | Recommended | Supported (lightweight loads) | Not supported |
+| Independent broker scaling without touching quorum | Yes | Partial (extra brokers via `spec.replicas`) | No |
+| High throughput / heavy disk I/O workloads | Recommended | Not recommended | Not recommended |
+| Minimal cluster resource footprint (dev / staging) | Higher (6+ Pods) | Lower (3 Pods) | Lowest (1–2 Pods) |
+| Survives single worker node failure | Yes | Yes | No |
+
+To create an instance using any of these topologies, see [Create Instance](./functions/10-create-instance.mdx).

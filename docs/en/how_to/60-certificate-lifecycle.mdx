@@ -1,0 +1,112 @@
+---
+weight: 60
+i18n:
+  title:
+    en: Manage and Rotate TLS Certificates
+    zh: 管理与轮换 TLS 证书
+title: Manage and Rotate TLS Certificates
+---
+
+# Manage and Rotate TLS Certificates
+
+Every `RdsKafka` instance manages two independent Strimzi certificate authorities (CAs) and signs leaf certificates for brokers, controllers, internal operators, and mTLS users. This guide explains how to inspect certificate validity, trigger controlled renewals, and coordinate client updates without unplanned outages.
+
+For extracting trust material and configuring client applications, see [Client Configuration Reference](./40-config.mdx).
+
+## Certificate Architecture and Defaults
+
+| Secret Name | Role | Default Validity | Used By |
+| :--- | :--- | :--- | :--- |
+| `<instance>-cluster-ca-cert` | Cluster CA public certificate (`ca.crt`, `ca.p12`, `ca.password`) | 3650 days (10 years) | Clients verifying brokers; brokers verifying peers |
+| `<instance>-cluster-ca` | Cluster CA private key | Matches CA cert | Strimzi Cluster Operator (internal signing) |
+| `<instance>-clients-ca-cert` | Clients CA public certificate (`ca.crt`) | 3650 days (10 years) | Brokers verifying mTLS clients |
+| `<instance>-clients-ca` | Clients CA private key | Matches CA cert | User Operator (signing mTLS user certs) |
+| `<instance>-broker-<hash>-<i>` | Individual broker server certificate | 365 days (auto-renewed) | Broker listeners (`tls`, `external`, `replication`) |
+| `<user>` (mTLS `RdsKafkaUser`) | Client certificate and private key (`user.crt`, `user.key`, `user.p12`) | 365 days (auto-renewed) | mTLS Kafka clients |
+
+<Directive type="note" title="Automatic Renewal">
+Strimzi automatically renews leaf certificates and CA certificates before they expire (by default, during the final 30 days of validity). Broker certificate renewals trigger a sequential rolling restart of brokers; Cluster CA renewals preserve the existing key unless you explicitly force key replacement.
+</Directive>
+
+## Inspect Certificate Expiration Dates
+
+Check remaining validity on the Cluster CA, Clients CA, a broker certificate, and an mTLS user certificate:
+
+```bash
+# Cluster CA certificate
+kubectl -n <namespace> get secret <instance>-cluster-ca-cert \
+  -o jsonpath='{.data.ca\.crt}' | base64 -d | openssl x509 -noout -subject -dates
+
+# Clients CA certificate
+kubectl -n <namespace> get secret <instance>-clients-ca-cert \
+  -o jsonpath='{.data.ca\.crt}' | base64 -d | openssl x509 -noout -dates
+
+# Broker leaf certificate (replace <pod-name> with a broker pod, e.g., my-kafka-broker-9dd53e-0)
+kubectl -n <namespace> get secret <pod-name> \
+  -o jsonpath='{.data.<pod-name>\.crt}' | base64 -d | openssl x509 -noout -subject -dates
+
+# mTLS user certificate
+kubectl -n <namespace> get secret <user> \
+  -o jsonpath='{.data.user\.crt}' | base64 -d | openssl x509 -noout -subject -dates
+```
+
+## Renew Certificates Manually
+
+Strimzi supports two distinct CA rotation actions—understand the difference before running either:
+
+| Annotation | Target Secret | Replaces Private Key? | Client Impact |
+| :--- | :--- | :---: | :--- |
+| `strimzi.io/force-renew="true"` | `<instance>-cluster-ca-cert` or `<instance>-clients-ca-cert` | **No** (extends validity with same key) | Existing clients keep trusting the CA while migrating; distribute the new CA cert before the old cert expires. |
+| `strimzi.io/force-replace="true"` | `<instance>-cluster-ca` or `<instance>-clients-ca` | **Yes** (generates brand-new CA key & cert) | **Breaking if uncoordinated**: Strimzi re-signs all broker/user certs and rolls all pods. Clients must trust the new CA (`ca.crt` / `ca.p12`). |
+
+### Option 1: Renew CA Certificate Without Replacing the Key (Low Risk)
+
+```bash
+# Renew Cluster CA certificate
+kubectl -n <namespace> annotate secret <instance>-cluster-ca-cert strimzi.io/force-renew="true"
+
+# Renew Clients CA certificate (mTLS users)
+kubectl -n <namespace> annotate secret <instance>-clients-ca-cert strimzi.io/force-renew="true"
+```
+
+Strimzi extends the certificate validity, clears the annotation, and updates the Secret.
+
+### Option 2: Replace the CA Private Key (Security Incident / Full Rotation)
+
+<Directive type="warning" title="Plan a Maintenance Window">
+Replacing the Cluster CA private key triggers a rolling restart of all brokers, controllers, Entity Operator, and Kafka Exporter, and requires every TLS client to pick up the new `<instance>-cluster-ca-cert` trust material. Replacing the Clients CA private key re-issues every mTLS user's certificate Secret.
+</Directive>
+
+```bash
+# Replace Cluster CA private key and re-sign all server certificates
+kubectl -n <namespace> annotate secret <instance>-cluster-ca strimzi.io/force-replace="true"
+```
+
+Monitor the rolling update and verify the new CA generation (`strimzi.io/ca-cert-generation` annotation increases):
+
+```bash
+kubectl -n <namespace> get secret <instance>-cluster-ca-cert \
+  -o jsonpath='{.metadata.annotations.strimzi\.io/ca-cert-generation}{"\n"}'
+kubectl -n <namespace> get pods -l strimzi.io/cluster=<instance> -w
+```
+
+### Force-Renew a Single mTLS User Certificate
+
+To rotate one mTLS user's client certificate without touching the Clients CA, delete the user's Secret—User Operator immediately recreates it with a fresh certificate and key:
+
+```bash
+kubectl -n <namespace> delete secret <user>
+kubectl -n <namespace> get secret <user> -w
+```
+
+## Coordinate Client Updates
+
+1. **In-cluster workloads mounting Kubernetes Secrets**: Kubernetes updates mounted Secret files automatically. Applications using Spring Boot SSL bundles with `reload-on-update: true` (see [Client Configuration Reference](./40-config.mdx#spring-boot)) pick up renewed PEM certificates without restarting; other clients must reload or restart to read the updated files.
+2. **External clients**: Re-extract `ca.crt` / `ca.p12` (and `user.crt` / `user.key` / `user.p12` for mTLS users), replace the files on the client host, and restart the client.
+3. **Verify the live broker certificate** presented on the wire:
+   ```bash
+   openssl s_client -connect <bootstrap-host>:<port> -servername <bootstrap-host> </dev/null 2>/dev/null | \
+     openssl x509 -noout -subject -dates -ext subjectAltName
+   ```
+
+If clients report `SSLHandshakeException` or `PKIX path building failed` after rotation, see [Client Configuration Reference — Troubleshooting](./40-config.mdx#troubleshooting).

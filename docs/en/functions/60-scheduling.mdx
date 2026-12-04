@@ -1,32 +1,106 @@
 ---
-weight: 50
-sourceSHA: c9ab3dd6a59e1928e5ab99fb296ee10e6ae1f81da380745f8df08bb8608729fb
+weight: 60
+i18n:
+  title:
+    en: Update Scheduling Configuration
+    zh: 更新调度配置
+title: Update Scheduling Configuration
 ---
 
 # Update Scheduling Configuration
 
-When the node taints change, it supports adding, modifying, or deleting Pod tolerations. Updating the scheduling configuration will not affect the normal service availability.
+Update Node Labels (`nodeAffinity`) and Pod Tolerations (`tolerations`) on an existing `RdsKafka` instance when worker node labels or taints change.
 
-## Notes
+## Constraints and Behavior
 
-- Pod migration is not supported. After changing Pod tolerations, the selected nodes must include the nodes that existed before the update.
-
-- If you have configured node labels, the number of nodes matching Pod tolerations and node taints must be greater than or equal to the replica count. The updated available nodes must either remain the same as the original available nodes or add new nodes on top of the original available nodes for the scheduling configuration to update successfully.
+- **No Pod migration**: Changing scheduling rules does **not** migrate existing bound PVCs or running Pods to other nodes. The set of nodes matching the updated labels and tolerations **must remain a superset** of the nodes currently hosting the instance's Pods.
+- **Minimum node count**: Because `kafka-manager` enforces hard Pod anti-affinity (`requiredDuringSchedulingIgnoredDuringExecution`) on `kubernetes.io/hostname` across brokers (and across dedicated controllers), the number of eligible nodes must be at least `max(broker replicas, controller replicas)`.
+- **Four Pod templates stay in sync**: When updating via the Web Console, tolerations and node affinity are applied consistently across `spec.kafka`, `spec.controller`, `spec.entityOperator`, and `spec.kafkaExporter`.
 
 ## Procedure
 
 <Tabs>
+  <Tab label="CLI">
+    **Add or update Pod tolerations across all instance components:**
+
+    ```bash
+    kubectl -n <namespace> patch rdskafka <instance> --type=merge --patch='{
+      "spec": {
+        "kafka": {
+          "template": {
+            "pod": {
+              "tolerations": [
+                {"key": "workload", "operator": "Equal", "value": "kafka", "effect": "NoSchedule"}
+              ]
+            }
+          }
+        },
+        "controller": {
+          "template": {
+            "pod": {
+              "tolerations": [
+                {"key": "workload", "operator": "Equal", "value": "kafka", "effect": "NoSchedule"}
+              ]
+            }
+          }
+        },
+        "entityOperator": {
+          "template": {
+            "pod": {
+              "tolerations": [
+                {"key": "workload", "operator": "Equal", "value": "kafka", "effect": "NoSchedule"}
+              ]
+            }
+          }
+        },
+        "kafkaExporter": {
+          "template": {
+            "pod": {
+              "tolerations": [
+                {"key": "workload", "operator": "Equal", "value": "kafka", "effect": "NoSchedule"}
+              ]
+            }
+          }
+        }
+      }
+    }'
+    ```
+
+    **Configure node label affinity (`nodeAffinity`) at creation time or when widening the eligible node pool:**
+
+    ```yaml
+    spec:
+      kafka:
+        template:
+          pod:
+            affinity:
+              nodeAffinity:
+                requiredDuringSchedulingIgnoredDuringExecution:
+                  nodeSelectorTerms:
+                    - matchExpressions:
+                        - key: role
+                          operator: In
+                          values:
+                            - middleware
+    ```
+
+    Apply the matching `affinity.nodeAffinity` stanza under `spec.controller.template.pod` as well if you want controller Pods on the same node pool.
+  </Tab>
   <Tab label="Web Console">
-    1. In the left navigation bar, click **Alauda Data Services Streaming E1**.
-
-    2. Click ***namespace name***.
-
-    3. Click ***instance name***.
-
-    4. Click **Actions** > **Update Scheduling Configuration** in the upper right corner.
-
-    5. Modify the configuration as needed.
-
-    6. Click **Update**.
+    1. Navigate to **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name***.
+    2. Click **Actions** > **Update Scheduling Configuration** in the upper right corner.
+    3. Add, modify, or remove **Pod Toleration** rules (`Equal` or `Exists`) and verify that **Available Nodes** meets the minimum replica count and includes all nodes currently hosting the instance.
+    4. Click **Update**.
   </Tab>
 </Tabs>
+
+## Verify Scheduling
+
+Confirm that updated tolerations/affinity propagated to `KafkaNodePool` and that all Pods remain `Running`:
+
+```bash
+kubectl -n <namespace> get pods -l strimzi.io/cluster=<instance> -o wide
+kubectl -n <namespace> get kafkanodepool -l strimzi.io/cluster=<instance> -o jsonpath='{range .items[*]}{.metadata.name}{": "}{.spec.template.pod.tolerations}{"\n"}{end}'
+```
+
+If any Pod stays `Pending` after a scheduling change, see [Instance Not Ready](../trouble_shooting/10-instance-not-ready.mdx#check-unschedulable-pods).

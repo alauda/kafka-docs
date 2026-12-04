@@ -1,0 +1,90 @@
+---
+weight: 35
+i18n:
+  title:
+    en: Consumer Group Management
+    zh: 消费组管理
+title: Consumer Group Management
+---
+
+# Consumer Group Management
+
+Inspect active consumer groups, assigned topics, committed offsets, log end offsets, and per-partition lag through `kafka-apiserver` (`kafka.middleware.alauda.io/v1alpha1`), Kafka CLI tools, or the Web Console.
+
+<Directive type="note" title="Active vs. Inactive Consumer Groups">
+The Web Console and `kafka-apiserver` list consumer groups that currently have active members (excluding internal Strimzi and Kafka Connect groups). To inspect `Empty` groups with retained offsets or to reset consumer group offsets, use `kafka-consumer-groups.sh`.
+</Directive>
+
+## View Consumer Groups and Lag
+
+<Tabs>
+  <Tab label="CLI">
+    **Option A — Query via `kafka-apiserver` (no client credentials needed; uses your Kubernetes RBAC `get` permission on `RdsKafka`):**
+
+    ```bash
+    # List active consumer groups
+    kubectl get --raw "/apis/kafka.middleware.alauda.io/v1alpha1/namespaces/<namespace>/rdskafkas/<instance>/consumergroups"
+
+    # View members and per-topic total lag for a specific group
+    kubectl get --raw "/apis/kafka.middleware.alauda.io/v1alpha1/namespaces/<namespace>/rdskafkas/<instance>/consumergroups/<group-id>"
+
+    # View per-partition committed offset, log end offset, lag, and consumer owner
+    kubectl get --raw "/apis/kafka.middleware.alauda.io/v1alpha1/namespaces/<namespace>/rdskafkas/<instance>/consumergroups/<group-id>/topics/<topic-name>"
+    ```
+
+    **Option B — Query with `kafka-consumer-groups.sh` (shows both active and `Empty` groups):**
+
+    Prepare `client.properties` per [Client Configuration Reference](../how_to/40-config.mdx), then run:
+
+    ```bash
+    # List all groups
+    kafka-consumer-groups.sh --bootstrap-server <bootstrap-address> \
+      --command-config client.properties --list
+
+    # Describe lag and partition owners for a group
+    kafka-consumer-groups.sh --bootstrap-server <bootstrap-address> \
+      --command-config client.properties --describe --group <group-id>
+    ```
+
+    Expected output:
+
+    ```console
+    GROUP           TOPIC   PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG  CONSUMER-ID            HOST         CLIENT-ID
+    order-consumers orders  0          10420           10420           0    app-1-8f2a...          /10.2.1.15   app-1
+    order-consumers orders  1          9810            9845            35   app-2-3c1b...          /10.2.1.18   app-2
+    ```
+  </Tab>
+  <Tab label="Web Console">
+    1. Navigate to **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name***.
+    2. Open the **Consumer Group** tab to list active consumer groups and filter by name.
+    3. Click a ***Consumer Group Name*** to view its **Access Topic**, **Partitions Covered**, and **Total Lag**.
+    4. Click a ***Topic Name*** to inspect per-partition **Log Size** (log end offset), **Consumer Offsets** (committed offset), **Lag**, and **Consumer Instance Owner**.
+  </Tab>
+</Tabs>
+
+## Reset Consumer Group Offsets (CLI Only) \{#reset-consumer-group-offsets-cli-only}
+
+Offset resets are performed via `kafka-consumer-groups.sh`. All consumers in `<group-id>` **must be stopped** before executing a reset (the group state must be `Empty`).
+
+```bash
+# Always preview first with --dry-run
+kafka-consumer-groups.sh --bootstrap-server <bootstrap-address> \
+  --command-config client.properties \
+  --group <group-id> --topic <topic-name> \
+  --reset-offsets --to-latest --dry-run
+
+# Apply the reset (other targets: --to-earliest, --to-datetime YYYY-MM-DDTHH:mm:SS.sss, --to-offset <N>)
+kafka-consumer-groups.sh --bootstrap-server <bootstrap-address> \
+  --command-config client.properties \
+  --group <group-id> --topic <topic-name> \
+  --reset-offsets --to-latest --execute
+```
+
+<Directive type="warning" title="Required ACLs for Offset Inspection and Reset">
+When simple authorization is enabled, inspecting a consumer group requires `Describe` on the group, and resetting offsets requires `Read` on the group and `Describe` on the topic. See [User Management](./20-user.mdx).
+</Directive>
+
+## Related Guides
+
+- Monitoring lag metrics and configuring lag alerts: [Monitoring and Alerts](./75-monitor.mdx)
+- Diagnosing sustained lag growth, rebalance storms, or partition skew: [Consumer Lag and Rebalancing](../trouble_shooting/30-consumer-lag.mdx)

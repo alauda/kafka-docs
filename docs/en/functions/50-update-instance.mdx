@@ -1,0 +1,159 @@
+---
+weight: 50
+i18n:
+  title:
+    en: Update Instance
+    zh: 更新实例
+title: Update Instance
+---
+
+# Update Instance
+
+Modify an existing `RdsKafka` instance's node specifications, replica counts, storage capacity, access listeners, or patch upgrade policy through CLI or Web Console.
+
+<Directive type="warning" title="Rolling Restart Impact">
+Changing CPU/memory specifications, JVM options, or listener configurations triggers a **sequential rolling restart** of the affected Pods. Expanding PVC storage or adding broker replicas does not restart existing Pods, though scaling brokers requires manual partition reassignment afterward to rebalance existing data. See [Scaling, Sizing, and Rebalancing](../how_to/10-spec-scaling.mdx) before resizing a production cluster.
+</Directive>
+
+## Update Node Specifications and Replicas
+
+<Tabs>
+  <Tab label="CLI">
+    **Scale broker replicas or CPU/memory (`spec.replicas`, `spec.resources`):**
+
+    ```bash
+    # Example: scale broker pool to 4 replicas with 4 CPU / 8Gi memory each
+    kubectl -n <namespace> patch rdskafka <instance> --type=merge --patch='{
+      "spec": {
+        "replicas": 4,
+        "resources": {
+          "requests": {"cpu": "4", "memory": "8Gi"},
+          "limits":   {"cpu": "4", "memory": "8Gi"}
+        }
+      }
+    }'
+    ```
+
+    **Update KRaft controller (or shared node) specifications (`spec.controller`):**
+
+    ```bash
+    # Example: update controller memory to 4Gi (keep controller replicas odd: 3 or 5)
+    kubectl -n <namespace> patch rdskafka <instance> --type=merge --patch='{
+      "spec": {
+        "controller": {
+          "resources": {
+            "requests": {"cpu": "2", "memory": "4Gi"},
+            "limits":   {"cpu": "2", "memory": "4Gi"}
+          }
+        }
+      }
+    }'
+    ```
+
+    **Wait for the instance and NodePools to converge:**
+
+    ```bash
+    kubectl -n <namespace> get rdskafka <instance> -w
+    kubectl -n <namespace> get kafkanodepool,pods -l strimzi.io/cluster=<instance>
+    ```
+  </Tab>
+  <Tab label="Web Console">
+    1. Navigate to **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name***.
+    2. Under the **Detail Info** tab, click **Update Specification** above the topology view.
+    3. Select the target tab (**Broker Nodes** / **Controller Nodes** for Dedicated mode, or **Controller + Broker Shared Node** / **More Broker Node** for Combined mode).
+    4. Adjust **Replicas** and **Node Requirements** (CPU and memory) and click **Update**.
+  </Tab>
+</Tabs>
+
+## Expand Storage Capacity \{#expand-storage-capacity}
+
+Online storage expansion requires a `StorageClass` with `allowVolumeExpansion: true`. Storage capacity **can only increase**—Kubernetes rejects attempts to shrink PVC sizes.
+
+<Tabs>
+  <Tab label="CLI">
+    ```bash
+    # Check whether the instance's StorageClass allows volume expansion
+    kubectl get storageclass <storage-class-name> -o custom-columns="NAME:.metadata.name,ALLOW_EXPANSION:.allowVolumeExpansion"
+
+    # Expand broker storage to 100Gi
+    kubectl -n <namespace> patch rdskafka <instance> --type=merge \
+      --patch='{"spec":{"storage":{"size":"100Gi"}}}'
+
+    # Expand controller storage to 20Gi (optional)
+    kubectl -n <namespace> patch rdskafka <instance> --type=merge \
+      --patch='{"spec":{"controller":{"storage":{"size":"20Gi"}}}}'
+    ```
+
+    Verify the PVC capacity updates across every node:
+
+    ```bash
+    kubectl -n <namespace> get pvc -l strimzi.io/cluster=<instance>,strimzi.io/kind=Kafka
+    ```
+  </Tab>
+  <Tab label="Web Console">
+    1. Navigate to **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name***.
+    2. Under **Detail Info**, click **Expand Storage** (or **Update Specification**) and set **New Capacity** (or **Controller Nodes New Capacity** / **Shared Nodes New Capacity**).
+    3. Click **Update** and wait until the status changes from **Expanding** back to **Running**.
+  </Tab>
+</Tabs>
+
+## Update Access Method
+
+Modifying listeners or authentication methods restarts broker Pods. See [Configuring Access and Finding Connection Addresses](../how_to/20-connect.mdx) for the full listener matrix, NodePort port pinning, and TLS hostname verification options.
+
+<Tabs>
+  <Tab label="CLI">
+    ```bash
+    # Example: enable external LoadBalancer access with TLS + SCRAM-SHA-512
+    kubectl -n <namespace> patch rdskafka <instance> --type=merge --patch='{
+      "spec": {
+        "kafka": {
+          "listeners": {
+            "tls": {"authentication": {"type": "scram-sha-512"}},
+            "external": {
+              "type": "loadbalancer",
+              "tls": true,
+              "authentication": {"type": "scram-sha-512"}
+            }
+          }
+        }
+      }
+    }'
+    ```
+  </Tab>
+  <Tab label="Web Console">
+    1. Navigate to **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name***.
+    2. Click **Actions** > **Update** (or open the **Access Method** tab and edit the exposure settings).
+    3. Update **Access within the Cluster**, **Access from outside the Cluster** (**NodePort** or **LoadBalancer**), **Link encryption**, and **Authentication Method**.
+    4. Click **Update** and wait for the rolling restart to complete.
+  </Tab>
+</Tabs>
+
+## Configure Minor Version Upgrade Policy
+
+Control whether an instance automatically adopts new Operator component patches (`crVersion`) after the Operator is upgraded.
+
+<Tabs>
+  <Tab label="CLI">
+    ```bash
+    # Switch to Manual upgrade policy
+    kubectl -n <namespace> patch rdskafka <instance> --type=merge \
+      --patch='{"spec":{"upgradeOption":{"autoUpgrade":false}}}'
+
+    # Switch to Automatic upgrade policy
+    kubectl -n <namespace> patch rdskafka <instance> --type=merge \
+      --patch='{"spec":{"upgradeOption":{"autoUpgrade":true}}}'
+    ```
+  </Tab>
+  <Tab label="Web Console">
+    1. Open **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name*** > **Detail Info**.
+    2. Next to **Minor version upgrade policy**, click the edit icon.
+    3. Select **Manual** or **Automatic** and click **Update**.
+  </Tab>
+</Tabs>
+
+## Related Guides
+
+- Capacity planning, JVM vs. Page Cache sizing, and partition rebalancing after scaling: [Scaling, Sizing, and Rebalancing](../how_to/10-spec-scaling.mdx)
+- Instance runtime and patch version upgrades (`3.8` → `4.2`): [Upgrade a Kafka Instance](../how_to/30-upgrade.mdx)
+- Access configuration and client integration: [Configuring Access](../how_to/20-connect.mdx)

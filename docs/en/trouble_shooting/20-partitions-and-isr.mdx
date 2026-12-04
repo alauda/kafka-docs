@@ -1,0 +1,110 @@
+---
+weight: 20
+i18n:
+  title:
+    en: Troubleshoot Partitions, ISR, and KRaft Quorum
+    zh: 分区、ISR 与 KRaft 仲裁排查
+title: Troubleshoot Partitions, ISR, and KRaft Quorum
+---
+
+# Troubleshoot Partitions, ISR, and KRaft Quorum
+
+Use this guide when monitoring alerts report under-replicated partitions, offline partitions, ISR shrinks, or KRaft controller quorum degradation.
+
+## Quick Triage Matrix
+
+| Alert / Symptom | Severity | Immediate Impact | Primary Metric |
+| :--- | :--- | :--- | :--- |
+| **Offline Partitions (`Leader: -1`)** | Critical | Affected partitions reject all reads and writes. | `kafka_controller_kafkacontroller_offlinepartitionscount > 0` |
+| **Partitions Under Min ISR** | Critical | Producers using `acks=all` fail with `NotEnoughReplicas`. | `kafka_cluster_partition_underminisr > 0` |
+| **Under-Replicated Partitions (URP)** | Warning / High | Redundancy degraded; next broker failure causes outage. | `kafka_server_replicamanager_underreplicatedpartitions > 0` |
+| **KRaft Quorum Degraded** | Critical | Metadata operations, leader elections, and topic changes stall. | `kafka_controller_kafkacontroller_activecontrollercount != 1` |
+
+## 1. Diagnose Under-Replicated Partitions (URP)
+
+### Step 1: List Affected Partitions and Identify the Lagging Broker(s)
+
+Run inside a healthy broker Pod (add `--command-config /tmp/client.properties` if listener `9092` requires auth; see [Client Configuration Reference](../how_to/40-config.mdx#testing-from-inside-the-cluster)):
+
+```bash
+kubectl -n <namespace> exec <instance>-broker-<suffix>-0 -c kafka -- \
+  /opt/kafka/bin/kafka-topics.sh --bootstrap-server <instance>-kafka-bootstrap:9092 \
+  --describe --under-replicated-partitions
+```
+
+Compare `Replicas` against `Isr` for each row to identify which broker node ID(s) dropped out of ISR.
+
+### Step 2: Check the Lagging Broker
+
+```bash
+kubectl -n <namespace> get pods -l strimzi.io/cluster=<instance> -o wide
+kubectl -n <namespace> top pods -l strimzi.io/cluster=<instance>
+kubectl -n <namespace> logs <lagging-broker-pod> -c kafka --since=30m | grep -E "ERROR|WARN|ReplicaFetcher|OutOfSync"
+```
+
+Evaluate the common causes:
+
+| Finding | Cause | Remediation |
+| :--- | :--- | :--- |
+| One broker Pod is `Restarting` / `NotReady` | Rolling upgrade, node maintenance, or OOM/crash. | Wait for the broker to finish rolling, or diagnose the Pod via [Instance Not Ready](./10-instance-not-ready.mdx). |
+| Broker is `Running` but disk usage is ~100% | Follower cannot append fetched segments. | Free space dynamically via `log.retention.ms` or expand PVC ([Disk Space and Client Errors](./40-disk-and-client-errors.mdx)). |
+| High CPU / GC pauses / disk I/O wait | Under-provisioned broker or unthrottled partition reassignment. | Apply a throttle if a reassignment is running; scale CPU/memory or increase `num.replica.fetchers` (dynamic). |
+| Inter-node network packet loss / timeouts | Network saturation or node-level CNI issue. | Verify pod-to-pod latency on port `9091` between broker worker nodes. |
+
+### Step 3: Verify Recovery
+
+Do **not** lower `min.insync.replicas` or enable `unclean.leader.election.enable` as a reflex—recover the lagging broker first, then confirm `under-replicated-partitions` returns empty and `kafka_server_replicamanager_underreplicatedpartitions == 0`.
+
+## 2. Recover Offline Partitions (`Leader: -1`)
+
+### Step 1: Identify Offline Partitions and Their Replicas
+
+```bash
+kubectl -n <namespace> exec <instance>-broker-<suffix>-0 -c kafka -- \
+  /opt/kafka/bin/kafka-topics.sh --bootstrap-server <instance>-kafka-bootstrap:9092 \
+  --describe --unavailable-partitions
+```
+
+Note the broker IDs listed under `Replicas` and `Isr` for each partition with `Leader: -1`.
+
+### Step 2: Restore the Hosting Broker(s) First
+
+1. Check why the broker Pod(s) holding the last ISR replica are down (`kubectl -n <namespace> describe pod`, `kubectl -n <namespace> get pvc`, `kubectl get nodes`).
+2. If a worker node failed and the broker uses **node-local storage** (such as TopoLVM), prioritize recovering that worker node so the broker restarts with its intact PVC.
+3. Once at least one last-ISR broker comes back online, the active KRaft controller automatically elects it as leader and resumes traffic with zero data loss.
+
+### Step 3: Last Resort When Original Storage Is Permanently Lost
+
+<Directive type="warning" title="Unclean Leader Election Risks Permanent Data Loss">
+Enabling `unclean.leader.election.enable=true` allows an out-of-sync follower to become leader, **permanently discarding any messages that were only on the lost broker**. Only use this after confirming the original PVC cannot be recovered and receiving explicit business sign-off.
+</Directive>
+
+1. Record affected topics, partitions, and time window.
+2. Temporarily enable `unclean.leader.election.enable: "true"` via [Parameter Configuration](../functions/40-parameter.mdx) (or on the specific `RdsTopic.spec.config` only, to limit blast radius).
+3. Verify partitions elect leaders (`--unavailable-partitions` returns empty).
+4. Immediately revert `unclean.leader.election.enable` back to `"false"`.
+
+## 3. Diagnose KRaft Controller Quorum Issues
+
+When `kafka_controller_kafkacontroller_activecontrollercount` is `0` or `> 1`, or `kafka_server_raftmetrics_commit_latency_avg` spikes:
+
+### Step 1: Inspect KRaft Quorum Status
+
+Query the KRaft quorum through the broker bootstrap listener (port `9090` is an internal mTLS-only controller listener, so query through the broker listener instead; add `--command-config /tmp/client.properties` when TLS or authentication is enabled):
+
+```bash
+# Check quorum leader, epoch, high watermark, voters, and observers
+kubectl -n <namespace> exec <instance>-broker-<suffix>-0 -c kafka -- \
+  /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-server <instance>-kafka-bootstrap:9092 describe --status
+
+# Inspect per-controller follower lag and fetch timestamps
+kubectl -n <namespace> exec <instance>-broker-<suffix>-0 -c kafka -- \
+  /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-server <instance>-kafka-bootstrap:9092 describe --replication
+```
+
+### Step 2: Check Quorum Health Conditions
+
+- **Majority required**: A 3-controller quorum tolerates **1** failed controller; a 5-controller quorum tolerates **2**. If two controllers in a 3-node quorum are down, metadata writes block until a second controller returns.
+- **Controller disk space and I/O**: Check `df -h /var/lib/kafka` inside each controller Pod; a full controller PVC stops Raft log appends immediately.
+- **Controller logs**: Inspect `kubectl -n <namespace> logs <controller-pod> -c kafka --since=30m` for `RaftClient` election timeouts or certificate errors.
+- **Combined mode interference**: If running in Combined (Shared) mode, heavy broker disk I/O can starve controller Raft heartbeats—consider migrating workloads to Dedicated mode ([Architecture](../architecture.mdx#deployment-topologies)).

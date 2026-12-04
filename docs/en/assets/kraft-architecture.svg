@@ -1,0 +1,224 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" width="1200" height="760" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563EB"/>
+    </marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#7C3AED"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0D9488"/>
+    </marker>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748B"/>
+    </marker>
+    <filter id="shadow" x="-2%" y="-2%" width="104%" height="106%">
+      <feDropShadow dx="0" dy="1" stdDeviation="2" flood-color="#0F172A" flood-opacity="0.06"/>
+    </filter>
+  </defs>
+
+  <!-- Canvas Background -->
+  <rect x="0" y="0" width="1200" height="760" fill="#FFFFFF" rx="8"/>
+
+  <!-- Title -->
+  <text x="36" y="42" font-size="20" font-weight="700" fill="#0F172A">Alauda Data Services Streaming E1 — Architecture (v4.4.0, KRaft Mode)</text>
+  <text x="36" y="64" font-size="13" fill="#475569">Control plane reconciliation (Rds* CRDs + kafka-apiserver + Strimzi 0.51.0) and data plane topology (Kafka 4.2.2 / 3.8.1-alauda.12 KRaft NodePools)</text>
+
+  <!-- Top Left: Access / Entrypoints -->
+  <rect x="36" y="88" width="230" height="176" rx="10" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
+  <text x="52" y="114" font-size="13" font-weight="700" fill="#334155">OPERATORS &amp; CLIENTS</text>
+
+  <rect x="52" y="128" width="198" height="44" rx="7" fill="#FFFFFF" stroke="#64748B" stroke-width="1.2" filter="url(#shadow)"/>
+  <text x="151" y="147" font-size="12.5" font-weight="600" fill="#0F172A" text-anchor="middle">ACP Web Console / kubectl</text>
+  <text x="151" y="163" font-size="11" fill="#475569" text-anchor="middle">Rds* CRs &amp; Aggregated API</text>
+
+  <rect x="52" y="186" width="198" height="62" rx="7" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="151" y="207" font-size="12.5" font-weight="700" fill="#1D4ED8" text-anchor="middle">Kafka Client Applications</text>
+  <text x="151" y="224" font-size="11" fill="#1E40AF" text-anchor="middle">Producers / Consumers / Streams</text>
+  <text x="151" y="239" font-size="10.5" fill="#3B82F6" text-anchor="middle">PLAINTEXT · TLS · SCRAM · mTLS</text>
+
+  <!-- Top Right: Operator Control Plane -->
+  <rect x="306" y="88" width="858" height="176" rx="10" fill="#FAF5FF" stroke="#C4B5FD" stroke-width="1.5"/>
+  <text x="324" y="114" font-size="13" font-weight="700" fill="#5B21B6">OPERATOR CONTROL PLANE  (namespace: kafka-system)</text>
+  <text x="1146" y="114" font-size="11.5" font-weight="600" fill="#6D28D9" text-anchor="end">Deployment: strimzi-cluster-operator</text>
+
+  <!-- Box 1: Rds* CRDs -->
+  <rect x="324" y="128" width="210" height="120" rx="8" fill="#FFFFFF" stroke="#A78BFA" stroke-width="1.3" filter="url(#shadow)"/>
+  <text x="429" y="149" font-size="12.5" font-weight="700" fill="#4C1D95" text-anchor="middle">Public API (middleware.alauda.io)</text>
+  <line x1="338" y1="158" x2="520" y2="158" stroke="#EDE9FE" stroke-width="1"/>
+  <text x="342" y="177" font-size="11.5" fill="#1E293B">• RdsKafka (instance)</text>
+  <text x="342" y="195" font-size="11.5" fill="#1E293B">• RdsTopic (topics)</text>
+  <text x="342" y="213" font-size="11.5" fill="#1E293B">• RdsKafkaUser (users &amp; ACLs)</text>
+  <text x="342" y="231" font-size="11.5" fill="#1E293B">• RdsMirrorMaker2 (data sync)</text>
+
+  <!-- Box 2: kafka-manager + kafka-apiserver -->
+  <rect x="574" y="128" width="268" height="120" rx="8" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.6" filter="url(#shadow)"/>
+  <text x="708" y="149" font-size="12.5" font-weight="700" fill="#5B21B6" text-anchor="middle">kafka-manager + kafka-apiserver</text>
+  <line x1="588" y1="158" x2="828" y2="158" stroke="#EDE9FE" stroke-width="1"/>
+  <text x="590" y="177" font-size="11" fill="#334155">• Translates Rds* CRs → Strimzi CRs</text>
+  <text x="590" y="194" font-size="11" fill="#334155">• Publishes ImageVersion (4.2.2, 3.8.1)</text>
+  <text x="590" y="211" font-size="11" fill="#334155">• Serves kafka.middleware.alauda.io/v1alpha1</text>
+  <text x="598" y="226" font-size="10.5" fill="#64748B">(topics, partitions, imports, consumer groups)</text>
+  <text x="590" y="241" font-size="10.5" fill="#64748B">• Manages ServiceMonitor &amp; Dashboards</text>
+
+  <!-- Box 3: Strimzi Cluster Operator -->
+  <rect x="882" y="128" width="264" height="120" rx="8" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.6" filter="url(#shadow)"/>
+  <text x="1014" y="149" font-size="12.5" font-weight="700" fill="#5B21B6" text-anchor="middle">Strimzi Cluster Operator (0.51.0)</text>
+  <line x1="896" y1="158" x2="1132" y2="158" stroke="#EDE9FE" stroke-width="1"/>
+  <text x="898" y="177" font-size="11" fill="#334155">• Reconciles Kafka &amp; KafkaNodePool</text>
+  <text x="898" y="194" font-size="11" fill="#334155">• Uses v1beta2 Strimzi CRDs internally</text>
+  <text x="898" y="211" font-size="11" fill="#334155">• Manages StrimziPodSets, PVCs, Services</text>
+  <text x="898" y="228" font-size="11" fill="#334155">• Issues Cluster CA &amp; Clients CA Secrets</text>
+  <text x="898" y="243" font-size="10.5" fill="#64748B">• Orchestrates rolling updates &amp; upgrades</text>
+
+  <!-- Arrows in Control Plane -->
+  <line x1="250" y1="150" x2="320" y2="150" stroke="#7C3AED" stroke-width="1.8" marker-end="url(#arrow-purple)"/>
+  <line x1="534" y1="188" x2="570" y2="188" stroke="#7C3AED" stroke-width="1.8" marker-end="url(#arrow-purple)"/>
+  <line x1="842" y1="188" x2="878" y2="188" stroke="#7C3AED" stroke-width="1.8" marker-end="url(#arrow-purple)"/>
+
+  <!-- Bottom Container: Managed Kafka Instance -->
+  <rect x="36" y="302" width="1128" height="390" rx="10" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.5"/>
+  <text x="54" y="328" font-size="13" font-weight="700" fill="#0F172A">MANAGED KAFKA INSTANCE  (user namespace — dedicated KRaft mode example)</text>
+  <text x="1146" y="328" font-size="11.5" font-weight="600" fill="#475569" text-anchor="end">Kafka 4.2.2 (default) or 3.8.1-alauda.12 · KRaft only</text>
+
+  <!-- Listeners Panel -->
+  <rect x="54" y="348" width="212" height="324" rx="8" fill="#EFF6FF" stroke="#93C5FD" stroke-width="1.5"/>
+  <text x="160" y="372" font-size="12.5" font-weight="700" fill="#1E40AF" text-anchor="middle">KUBERNETES SERVICES</text>
+  <text x="160" y="388" font-size="11" fill="#3B82F6" text-anchor="middle">Bootstrap &amp; Per-Broker</text>
+
+  <rect x="68" y="404" width="184" height="58" rx="6" fill="#FFFFFF" stroke="#60A5FA" stroke-width="1.2"/>
+  <text x="160" y="423" font-size="12" font-weight="700" fill="#1E3A8A" text-anchor="middle">plain (ClusterIP :9092)</text>
+  <text x="160" y="439" font-size="10.5" fill="#475569" text-anchor="middle">In-cluster unencrypted</text>
+  <text x="160" y="453" font-size="10" fill="#64748B" text-anchor="middle">Optional SCRAM-SHA-512</text>
+
+  <rect x="68" y="474" width="184" height="58" rx="6" fill="#FFFFFF" stroke="#60A5FA" stroke-width="1.2"/>
+  <text x="160" y="493" font-size="12" font-weight="700" fill="#1E3A8A" text-anchor="middle">tls (ClusterIP :9093)</text>
+  <text x="160" y="509" font-size="10.5" fill="#475569" text-anchor="middle">In-cluster TLS encrypted</text>
+  <text x="160" y="523" font-size="10" fill="#64748B" text-anchor="middle">Optional SCRAM or mTLS</text>
+
+  <rect x="68" y="544" width="184" height="66" rx="6" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.5"/>
+  <text x="160" y="563" font-size="12" font-weight="700" fill="#1D4ED8" text-anchor="middle">external (:9094)</text>
+  <text x="160" y="579" font-size="10.5" fill="#475569" text-anchor="middle">NodePort or LoadBalancer</text>
+  <text x="160" y="593" font-size="10" fill="#64748B" text-anchor="middle">1 bootstrap + N per-broker</text>
+  <text x="160" y="605" font-size="10" fill="#64748B" text-anchor="middle">Optional TLS / SCRAM / mTLS</text>
+
+  <rect x="68" y="622" width="184" height="38" rx="6" fill="#F1F5F9" stroke="#94A3B8" stroke-width="1" stroke-dasharray="4 3"/>
+  <text x="160" y="639" font-size="11" font-weight="600" fill="#334155" text-anchor="middle">replication (:9091, mTLS)</text>
+  <text x="160" y="653" font-size="9.5" fill="#64748B" text-anchor="middle">Internal &amp; kafka-apiserver admin</text>
+
+  <!-- Broker NodePool Panel -->
+  <rect x="292" y="348" width="320" height="324" rx="8" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.5"/>
+  <text x="452" y="372" font-size="12.5" font-weight="700" fill="#1D4ED8" text-anchor="middle">BROKER NODE POOL</text>
+  <text x="452" y="388" font-size="11" fill="#3B82F6" text-anchor="middle">KafkaNodePool · roles: [broker] · Anti-Affinity</text>
+
+  <!-- Broker 0 -->
+  <rect x="308" y="404" width="288" height="66" rx="7" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.4" filter="url(#shadow)"/>
+  <text x="322" y="424" font-size="12" font-weight="700" fill="#0F172A">broker-0  (Node ID 0)</text>
+  <text x="322" y="441" font-size="10.5" fill="#475569">Partitions (Leader / Follower) · JMX :9404</text>
+  <text x="322" y="457" font-size="10" fill="#64748B">JVM Heap 25% default · OS Page Cache 75%</text>
+  <rect x="526" y="413" width="60" height="22" rx="4" fill="#FFFBEB" stroke="#D97706" stroke-width="1"/>
+  <text x="556" y="428" font-size="10" font-weight="700" fill="#B45309" text-anchor="middle">PVC 0</text>
+
+  <!-- Broker 1 -->
+  <rect x="308" y="484" width="288" height="66" rx="7" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.4" filter="url(#shadow)"/>
+  <text x="322" y="504" font-size="12" font-weight="700" fill="#0F172A">broker-1  (Node ID 1)</text>
+  <text x="322" y="521" font-size="10.5" fill="#475569">Partitions (Leader / Follower) · JMX :9404</text>
+  <text x="322" y="537" font-size="10" fill="#64748B">JVM Heap 25% default · OS Page Cache 75%</text>
+  <rect x="526" y="493" width="60" height="22" rx="4" fill="#FFFBEB" stroke="#D97706" stroke-width="1"/>
+  <text x="556" y="508" font-size="10" font-weight="700" fill="#B45309" text-anchor="middle">PVC 1</text>
+
+  <!-- Broker 2 -->
+  <rect x="308" y="564" width="288" height="66" rx="7" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.4" filter="url(#shadow)"/>
+  <text x="322" y="584" font-size="12" font-weight="700" fill="#0F172A">broker-2  (Node ID 2)</text>
+  <text x="322" y="601" font-size="10.5" fill="#475569">Partitions (Leader / Follower) · JMX :9404</text>
+  <text x="322" y="617" font-size="10" fill="#64748B">JVM Heap 25% default · OS Page Cache 75%</text>
+  <rect x="526" y="573" width="60" height="22" rx="4" fill="#FFFBEB" stroke="#D97706" stroke-width="1"/>
+  <text x="556" y="588" font-size="10" font-weight="700" fill="#B45309" text-anchor="middle">PVC 2</text>
+
+  <text x="452" y="655" font-size="10.5" font-weight="600" fill="#1D4ED8" text-anchor="middle">Inter-broker partition replication (ISR, port 9091)</text>
+
+  <!-- Controller NodePool Panel -->
+  <rect x="638" y="348" width="278" height="324" rx="8" fill="#F0FDFA" stroke="#14B8A6" stroke-width="1.5"/>
+  <text x="777" y="372" font-size="12.5" font-weight="700" fill="#0F766E" text-anchor="middle">KRAFT CONTROLLER POOL</text>
+  <text x="777" y="388" font-size="11" fill="#0D9488" text-anchor="middle">KafkaNodePool · roles: [controller]</text>
+
+  <!-- Controller 3 (Active) -->
+  <rect x="654" y="404" width="246" height="66" rx="7" fill="#FFFFFF" stroke="#0D9488" stroke-width="1.8" filter="url(#shadow)"/>
+  <text x="668" y="424" font-size="12" font-weight="700" fill="#0F172A">controller-3 (Active)</text>
+  <text x="668" y="441" font-size="10.5" fill="#0F766E">Raft Quorum Leader · Port 9090</text>
+  <text x="668" y="457" font-size="10" fill="#64748B">__cluster_metadata log</text>
+  <rect x="832" y="413" width="56" height="22" rx="4" fill="#FFFBEB" stroke="#D97706" stroke-width="1"/>
+  <text x="860" y="428" font-size="10" font-weight="700" fill="#B45309" text-anchor="middle">PVC 3</text>
+
+  <!-- Controller 4 -->
+  <rect x="654" y="484" width="246" height="66" rx="7" fill="#FFFFFF" stroke="#14B8A6" stroke-width="1.3" filter="url(#shadow)"/>
+  <text x="668" y="504" font-size="12" font-weight="700" fill="#0F172A">controller-4 (Standby)</text>
+  <text x="668" y="521" font-size="10.5" fill="#475569">Raft Quorum Voter · Port 9090</text>
+  <text x="668" y="537" font-size="10" fill="#64748B">Hot metadata replica</text>
+  <rect x="832" y="493" width="56" height="22" rx="4" fill="#FFFBEB" stroke="#D97706" stroke-width="1"/>
+  <text x="860" y="508" font-size="10" font-weight="700" fill="#B45309" text-anchor="middle">PVC 4</text>
+
+  <!-- Controller 5 -->
+  <rect x="654" y="564" width="246" height="66" rx="7" fill="#FFFFFF" stroke="#14B8A6" stroke-width="1.3" filter="url(#shadow)"/>
+  <text x="668" y="584" font-size="12" font-weight="700" fill="#0F172A">controller-5 (Standby)</text>
+  <text x="668" y="601" font-size="10.5" fill="#475569">Raft Quorum Voter · Port 9090</text>
+  <text x="668" y="617" font-size="10" fill="#64748B">Hot metadata replica</text>
+  <rect x="832" y="573" width="56" height="22" rx="4" fill="#FFFBEB" stroke="#D97706" stroke-width="1"/>
+  <text x="860" y="588" font-size="10" font-weight="700" fill="#B45309" text-anchor="middle">PVC 5</text>
+
+  <text x="777" y="655" font-size="10.5" font-weight="600" fill="#0F766E" text-anchor="middle">Odd count (3 or 5) · No ZooKeeper</text>
+
+  <!-- Right Column: Entity Operator + Monitoring -->
+  <rect x="938" y="348" width="208" height="154" rx="8" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.4" filter="url(#shadow)"/>
+  <text x="1042" y="372" font-size="12.5" font-weight="700" fill="#0F172A" text-anchor="middle">Entity Operator</text>
+  <line x1="952" y1="382" x2="1132" y2="382" stroke="#E2E8F0" stroke-width="1"/>
+  <rect x="954" y="394" width="176" height="44" rx="6" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="1042" y="413" font-size="11.5" font-weight="600" fill="#1E293B" text-anchor="middle">Topic Operator</text>
+  <text x="1042" y="429" font-size="10" fill="#64748B" text-anchor="middle">Syncs KafkaTopic CRs</text>
+
+  <rect x="954" y="446" width="176" height="44" rx="6" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="1042" y="465" font-size="11.5" font-weight="600" fill="#1E293B" text-anchor="middle">User Operator</text>
+  <text x="1042" y="481" font-size="10" fill="#64748B" text-anchor="middle">Syncs KafkaUser, Secrets &amp; ACLs</text>
+
+  <rect x="938" y="518" width="208" height="154" rx="8" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.4" filter="url(#shadow)"/>
+  <text x="1042" y="542" font-size="12.5" font-weight="700" fill="#0F172A" text-anchor="middle">Observability</text>
+  <line x1="952" y1="552" x2="1132" y2="552" stroke="#E2E8F0" stroke-width="1"/>
+  <rect x="954" y="564" width="176" height="44" rx="6" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="1042" y="583" font-size="11.5" font-weight="600" fill="#1E293B" text-anchor="middle">Kafka Exporter (:9404)</text>
+  <text x="1042" y="599" font-size="10" fill="#64748B" text-anchor="middle">Consumer lag &amp; group members</text>
+
+  <rect x="954" y="616" width="176" height="44" rx="6" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="1042" y="635" font-size="11.5" font-weight="600" fill="#1E293B" text-anchor="middle">Prometheus &amp; Grafana</text>
+  <text x="1042" y="651" font-size="10" fill="#64748B" text-anchor="middle">ServiceMonitor · Broker &amp; KRaft</text>
+
+  <!-- Cross-layer Connectors -->
+  <!-- Client apps -> Listeners -->
+  <line x1="151" y1="248" x2="151" y2="344" stroke="#2563EB" stroke-width="2" marker-end="url(#arrow-blue)"/>
+  <!-- Listeners -> Brokers -->
+  <line x1="266" y1="510" x2="288" y2="510" stroke="#2563EB" stroke-width="2" marker-end="url(#arrow-blue)"/>
+  <!-- Brokers <-> Controllers (Metadata) -->
+  <line x1="612" y1="510" x2="634" y2="510" stroke="#0D9488" stroke-width="2" stroke-dasharray="5 3" marker-start="url(#arrow-teal)" marker-end="url(#arrow-teal)"/>
+  <!-- Control Plane -> Instance -->
+  <line x1="1014" y1="248" x2="1014" y2="298" stroke="#7C3AED" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arrow-purple)"/>
+  <!-- kafka-apiserver -> replication listener -->
+  <path d="M 708 248 L 708 282 L 452 282 L 452 344" fill="none" stroke="#64748B" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-slate)"/>
+  <text x="580" y="277" font-size="10.5" fill="#475569" text-anchor="middle">Admin API via mTLS (:9091)</text>
+
+  <!-- Legend -->
+  <rect x="36" y="708" width="1128" height="36" rx="6" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+  <line x1="56" y1="726" x2="88" y2="726" stroke="#2563EB" stroke-width="2" marker-end="url(#arrow-blue)"/>
+  <text x="98" y="730" font-size="11.5" fill="#334155">Client traffic</text>
+
+  <line x1="210" y1="726" x2="242" y2="726" stroke="#0D9488" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arrow-teal)"/>
+  <text x="252" y="730" font-size="11.5" fill="#334155">KRaft metadata replication</text>
+
+  <line x1="436" y1="726" x2="468" y2="726" stroke="#7C3AED" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arrow-purple)"/>
+  <text x="478" y="730" font-size="11.5" fill="#334155">Operator reconciliation</text>
+
+  <line x1="646" y1="726" x2="678" y2="726" stroke="#64748B" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-slate)"/>
+  <text x="688" y="730" font-size="11.5" fill="#334155">kafka-apiserver broker queries (mTLS)</text>
+
+  <rect x="936" y="716" width="44" height="20" rx="4" fill="#FFFBEB" stroke="#D97706" stroke-width="1"/>
+  <text x="958" y="730" font-size="10" font-weight="700" fill="#B45309" text-anchor="middle">PVC</text>
+  <text x="990" y="730" font-size="11.5" fill="#334155">Persistent volume per node</text>
+</svg>

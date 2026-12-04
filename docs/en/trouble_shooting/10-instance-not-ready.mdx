@@ -1,0 +1,96 @@
+---
+weight: 10
+i18n:
+  title:
+    en: Diagnose an Instance That Is Not Ready
+    zh: 实例未就绪排查
+title: Diagnose an Instance That Is Not Ready
+---
+
+# Diagnose an Instance That Is Not Ready
+
+Use this procedure when an `RdsKafka` instance remains stuck in `Creating`, `Updating`, `Restarting`, or `Failed`, or when broker, controller, Entity Operator, or Kafka Exporter Pods fail to become `Ready`.
+
+## Step 1: Preserve Current State Before Making Changes
+
+Do not begin by restarting Pods or deleting PVCs. Capture the resource state, conditions, Pods, PVCs, Services, and Events first:
+
+```bash
+kubectl -n <namespace> get rdskafka <instance> -o yaml
+kubectl -n <namespace> get kafka <instance> -o yaml
+kubectl -n <namespace> get kafkanodepool,pods,pvc,svc -l strimzi.io/cluster=<instance> -o wide
+kubectl -n <namespace> get events --sort-by=.lastTimestamp | tail -n 50
+```
+
+<Directive type="warning" title="Never Delete PVCs as a First-Response Action">
+Deleting a broker or controller PVC permanently destroys the partitions or KRaft metadata log stored on that volume. Only remove a PVC after confirming data is replicated elsewhere or disposable.
+</Directive>
+
+## Step 2: Check `RdsKafka` Phase and `Kafka` Conditions
+
+Read `.status.phase` / `.status.reason` on `RdsKafka` and `.status.conditions` on the underlying Strimzi `Kafka` resource:
+
+```bash
+kubectl -n <namespace> get rdskafka <instance> -o jsonpath='phase={.status.phase} reason={.status.reason}{"\n"}'
+kubectl -n <namespace> get kafka <instance> -o jsonpath='{range .status.conditions[*]}{.type}={.status} ({.reason}): {.message}{"\n"}{end}'
+```
+
+| Condition / Reason | Cause | Remediation |
+| :--- | :--- | :--- |
+| `NotReady` (`RdsKafkaUpdatePending`) | Strimzi Cluster Operator is waiting for `kafka-manager` to write the matching controller-version annotation during an Operator upgrade. | Check `kafka-manager` container logs in `kafka-system`; verify both containers in `strimzi-cluster-operator` are Running on the same version. |
+| `Warning` / `FailedReconcile` on downgrade | Attempted to lower `spec.version` to an earlier Kafka minor (for example, `4.2` → `3.8`) whose metadata format is incompatible with the cluster's current KRaft `metadataVersion`. | Restore `spec.version` to the compatible version (`"4.2"`). Downgrading across Kafka minor versions is rejected by design. |
+| `this operator is not supported migration to KRaft` | Attempted to reconcile or migrate a ZooKeeper-mode cluster on `v4.2.x`–`v4.4.0`. | ZooKeeper-to-KRaft migration must be completed on `v4.1.x` before upgrading the Operator. See [Migrate Legacy Clusters](../how_to/50-migrate-to-kraft.mdx). |
+| External `LoadBalancer` Service stays `<pending>` | `listeners.external.type: loadbalancer` was requested on a cluster without a LoadBalancer controller or free IP pool. | Provision an external IP pool (for example, MetalLB) or switch `listeners.external.type` to `nodeport`. |
+| `RdsKafka` stuck in `Updating` after enabling `autoConfigAlternativeNames` | Known limitation when turning on `autoConfigAlternativeNames: true` on an already running instance. | Use explicit `overrides.bootstrap.alternativeNames` or `overrides.brokers[].advertisedHost`. See [Configuring Access](../how_to/20-connect.mdx#option-3-synchronize-node-addresses-automatically). |
+| `InvalidResourceException` | Unsupported Kafka version, invalid broker config key/value, or forbidden config prefix. | Fix `spec.version` (`"4.2"` or `"3.8"`) or remove invalid keys in `spec.config` (see [Parameter Configuration](../functions/40-parameter.mdx)). |
+
+## Step 3: Check Unschedulable (`Pending`) Pods \{#check-unschedulable-pods}
+
+If any broker, controller, or support Pod stays in `Pending`:
+
+```bash
+kubectl -n <namespace> describe pod <pending-pod>
+kubectl -n <namespace> get pvc -l strimzi.io/cluster=<instance>
+kubectl get nodes -o wide
+```
+
+Common causes and fixes:
+
+| `Events` Message | Root Cause | Fix |
+| :--- | :--- | :--- |
+| `didn't match pod anti-affinity rules` | Default hard Pod anti-affinity requires one broker per worker host (`kubernetes.io/hostname`), and fewer eligible hosts exist than `replicas`. | Add worker nodes, reduce `replicas` (for non-prod), or widen eligible node labels/tolerations. |
+| `Insufficient cpu` / `Insufficient memory` | Worker nodes cannot satisfy Pod `requests`. | Reduce `spec.resources` / `spec.controller.resources` or add cluster capacity. |
+| `node(s) had untolerated taint` / `didn't match Pod's node affinity` | Node labels or taints do not match the instance's scheduling rules. | Update tolerations via [Update Scheduling Configuration](../functions/60-scheduling.mdx). |
+| `pod has unbound immediate PersistentVolumeClaims` | `StorageClass` is missing, provisioner is unhealthy, or storage quota is exhausted. | Run `kubectl -n <namespace> describe pvc <pvc-name>` and verify the `StorageClass` and CSI provisioner. |
+
+## Step 4: Check `ImagePullBackOff` and `CrashLoopBackOff` Pods
+
+Inspect previous crash logs and container termination reasons:
+
+```bash
+kubectl -n <namespace> describe pod <failing-pod> | grep -A 15 "Last State"
+kubectl -n <namespace> logs <failing-pod> -c kafka --previous --tail=200
+```
+
+| Symptom | Common Causes | Remediation |
+| :--- | :--- | :--- |
+| `ImagePullBackOff` / `ErrImagePull` | Image missing from air-gapped registry or invalid pull secret. | Verify all images listed in the Operator bundle's `relatedImages` are mirrored and accessible from worker nodes. |
+| `OOMKilled` (`Exit Code 137`) | Explicit `jvmOptions` (`-Xmx`) set too close to container memory limit, leaving no room for JVM metaspace, direct buffers, and OS overhead. | Increase container memory limit or reduce `-Xmx` (default 25% of container memory is safest; see [Sizing](../how_to/10-spec-scaling.mdx#sizing-memory)). |
+| `CrashLoopBackOff` on broker/controller startup | Invalid `spec.config`, disk 100% full, or controller quorum unreachable. | Check `--previous` logs for the exact exception; if disk is full, see [Disk Space and Client Errors](./40-disk-and-client-errors.mdx). |
+| Readiness probe fails continuously | Broker started but cannot register with active KRaft controller or replicate metadata. | Check controller Pods and KRaft quorum status ([Partitions, ISR, and KRaft Quorum](./20-partitions-and-isr.mdx)). |
+
+## Step 5: Check Operator Control Plane and `kafka-apiserver`
+
+If `RdsKafka` status never updates or Web Console topic/consumer-group queries fail:
+
+```bash
+# Check both Operator containers (strimzi-cluster-operator and kafka-manager)
+kubectl -n kafka-system get pods -l name=strimzi-cluster-operator
+kubectl -n kafka-system logs deploy/strimzi-cluster-operator -c strimzi-cluster-operator --since=30m
+kubectl -n kafka-system logs deploy/strimzi-cluster-operator -c kafka-manager --since=30m
+
+# Check aggregated API registration
+kubectl get apiservice v1alpha1.kafka.middleware.alauda.io -o yaml
+```
+
+Verify that `v1alpha1.kafka.middleware.alauda.io` reports `Available=True` and that `kafka-manager` has no leader-election or RBAC errors.
