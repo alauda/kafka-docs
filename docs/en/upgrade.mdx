@@ -51,6 +51,7 @@ Review these architectural and compatibility changes before upgrading to `v4.4.0
    - Upgrading the Operator replaces its own pod, including the `kafka-manager` container (from `rds-operator` to `kafka-operator`).
    - **Manual upgrade policy** (`spec.upgradeOption.autoUpgrade: false`): no broker, controller, Entity Operator, or Kafka Exporter pod restarts. The instance keeps its current Kafka runtime and stays managed by the new Operator until you upgrade it; see [Upgrade a Kafka Instance](./how_to/30-upgrade.mdx). That upgrade rolls the pods once.
    - **Automatic upgrade policy** (`spec.upgradeOption.autoUpgrade` omitted or `true`): broker and controller pods roll sequentially to pick up the new runtime images (`4.2.2` or `3.8.1-alauda.12`), and the Entity Operator and Kafka Exporter pods are replaced. Plan the Operator upgrade in a maintenance window.
+   - **Kafka Connect and MirrorMaker 2** (`RdsMirrorMaker2`) pods restart during the Operator upgrade under either policy: the new Operator recreates them from its own templates. Plan for this restart in the same maintenance window.
 
 ## Prerequisites and Pre-Upgrade Checks \{#prerequisites}
 
