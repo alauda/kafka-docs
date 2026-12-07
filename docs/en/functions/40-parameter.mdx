@@ -12,7 +12,7 @@ title: Parameter Configuration
 Configure Kafka broker parameters declaratively through `RdsKafka.spec.config` or via the Web Console **Parameters** tab.
 
 <Directive type="warning" title="Dynamic vs. Restart-Required Parameters">
-Not all Kafka broker parameters take effect dynamically. Modifying any parameter marked **Restart Required** in the table below triggers a **sequential rolling restart** of the brokers (and controllers where applicable). Prefer dynamic equivalents when available during business hours—for example, adjust `log.retention.ms` (**Dynamic**) instead of `log.retention.hours` (**Restart Required**).
+Not all Kafka broker parameters take effect dynamically. Modifying any parameter marked **Restart Required** in the table below triggers a **sequential rolling restart** of the brokers (and controllers where applicable). Prefer dynamic equivalents when available during peak traffic—for example, adjust `log.retention.ms` (**Dynamic**) instead of `log.retention.hours` (**Restart Required**).
 </Directive>
 
 ## Forbidden Parameters
@@ -74,7 +74,7 @@ The table below lists commonly tuned broker parameters verified against the **Ka
 | `leader.imbalance.check.interval.seconds` | long | Restart Required | `300` | `[1,...]` | Interval in seconds between controller leader-balance checks. |
 | `log.cleanup.policy` | list | Dynamic | `delete` | `delete`, `compact`, `delete,compact` | Default retention cleanup policy for segments beyond retention limits. |
 | `log.flush.interval.messages` | long | Dynamic | `9223372036854775807` | `[1,...]` | Number of messages accumulated before forcing an explicit `fsync`. Leave at default to rely on replication and OS page cache. |
-| `log.message.timestamp.after.max.ms` | long | Dynamic | `3600000` (1h) | `[0,...]` | Maximum difference allowed when a message's `CreateTime` is ahead of broker wall-clock time. Raised in Kafka 4.0 from unlimited to **1 hour**; increase if producers embed future business timestamps. |
+| `log.message.timestamp.after.max.ms` | long | Dynamic | `3600000` (1h) | `[0,...]` | Maximum difference allowed when a message's `CreateTime` is ahead of broker wall-clock time. Raised in Kafka 4.0 from unlimited to **1 hour**; increase if producers embed future application timestamps. |
 | `log.retention.bytes` | long | Dynamic | `-1` | `[-1,...]` | Maximum size in bytes retained **per partition** before old segments are deleted (`-1` means unlimited). Useful as an emergency disk guard. |
 | `log.retention.hours` | int | Restart Required | `168` | `[-1,...]` | Retention period in hours (tertiary to `log.retention.ms`). Prefer `log.retention.ms` to avoid rolling restarts. |
 | `log.retention.ms` | long | Dynamic | `604800000` (7d) | `[-1,...]` | Retention period in milliseconds. Takes precedence over `log.retention.hours` and applies dynamically without restarting brokers. |

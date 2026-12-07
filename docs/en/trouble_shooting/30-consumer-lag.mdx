@@ -67,7 +67,7 @@ Check three signals immediately:
 
 ## Step 3: Emergency Backlog Recovery (Skip Stale Data)
 
-If business requirements allow skipping an expired backlog (for example, real-time telemetry or metrics) after an extended outage:
+If your workload requirements allow skipping an expired backlog (for example, real-time telemetry or metrics) after an extended outage:
 
 1. Stop all consumer Pods in `<group-id>` until `--state` reports `Empty`.
 2. Preview and reset offsets to `--to-latest` or a specific `--to-datetime` using [Reset Consumer Group Offsets](../functions/35-consumer-group.mdx#reset-consumer-group-offsets-cli-only).

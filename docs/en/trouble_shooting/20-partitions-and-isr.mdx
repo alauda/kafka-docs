@@ -76,7 +76,7 @@ Note the broker IDs listed under `Replicas` and `Isr` for each partition with `L
 ### Step 3: Last Resort When Original Storage Is Permanently Lost
 
 <Directive type="warning" title="Unclean Leader Election Risks Permanent Data Loss">
-Enabling `unclean.leader.election.enable=true` allows an out-of-sync follower to become leader, **permanently discarding any messages that were only on the lost broker**. Only use this after confirming the original PVC cannot be recovered and receiving explicit business sign-off.
+Enabling `unclean.leader.election.enable=true` allows an out-of-sync follower to become leader, **permanently discarding any messages that were only on the lost broker**. Only use this after confirming the original PVC cannot be recovered and receiving explicit stakeholder sign-off.
 </Directive>
 
 1. Record affected topics, partitions, and time window.

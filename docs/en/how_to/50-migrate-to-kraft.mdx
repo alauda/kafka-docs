@@ -52,7 +52,7 @@ Choose the migration path matching your current cluster:
 
 ### Post-Migration Checks
 
-1. Verify producers and consumers connect cleanly and can read/write business topics.
+1. Verify producers and consumers connect cleanly and can read/write critical application topics.
 2. Retire any external monitoring or administrative scripts that relied on the removed `--zookeeper` CLI flag.
 3. Once all instances in the cluster are confirmed `KRaft` and `Active`, proceed to [Upgrade to v4.4.0](../upgrade.mdx).
 

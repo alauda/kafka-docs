@@ -24,7 +24,7 @@ title: Using Kafka Connect
 
 ## Step 1: Prepare a Dedicated Kafka User (TLS + SCRAM-SHA-512)
 
-If your `RdsKafka` instance enables authentication and simple ACL authorization, create a dedicated `RdsKafkaUser` for Kafka Connect granting access to its internal storage topics, worker group, and business topics (see [User Management](../functions/20-user.mdx)):
+If your `RdsKafka` instance enables authentication and simple ACL authorization, create a dedicated `RdsKafkaUser` for Kafka Connect granting access to its internal storage topics, worker group, and application topics (see [User Management](../functions/20-user.mdx)):
 
 ```bash
 cat << EOF | kubectl -n <namespace> apply -f -
@@ -52,7 +52,7 @@ spec:
           name: my-connect-cluster
           patternType: literal
         operation: Read
-      # Business topics read or written by connectors
+      # Application topics read or written by connectors
       - resource:
           type: topic
           name: orders-
