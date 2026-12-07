@@ -18,7 +18,7 @@ Apache Kafka 4.0 removes ZooKeeper mode, and future releases of Alauda Streaming
 
 Setting `RdsKafka.spec.mode` to `KRaft` runs an automated two-stage migration:
 
-1. **Stage 1 (`PreNodePool` -> `NodePoolMigrating` -> `NodePoolMigrated`)**: The Operator stops all `<name>-kafka-<i>` broker Pods together, temporarily changes broker PersistentVolume (PV) reclaim policies to `Retain`, and rebinds the existing PVs in place to new `data-<name>-broker-<id>-<i>` claims without copying data. It then starts the new `<name>-broker-<id>-<i>` Pods and per-broker Services, and restarts the Entity Operator once.
+1. **Stage 1 (`PreNodePool` -> `NodePoolMigrating` -> `NodePoolMigrated`)**: The Operator stops all `<name>-kafka-<i>` broker Pods together, temporarily changes broker PersistentVolume (PV) reclaim policies to `Retain`, and rebinds the existing PVs in place to new `data-<name>-broker-<id>-<i>` claims without copying data. It then starts the new `<name>-broker-<id>-<i>` Pods and per-broker Services, and restarts the Entity Operator once. All Pod name, DNS, and per-broker Service/NodePort changes are finalized here, so multi-broker clusters (`replication.factor >= 3`, `min.insync.replicas <= replication.factor - 1`) can resume producing and consuming as soon as Stage 1 finishes.
 2. **Stage 2 (`KRaftMigrating` -> `KRaft`)**: The Operator creates dedicated KRaft controller Pods (`<name>-controller-<id>-<nodeId>`) using the replicas, resources, and storage settings from `spec.zookeeper`. It migrates cluster metadata from ZooKeeper to KRaft across three sequential rolling restarts of the brokers and one rolling restart of the controllers, removes ZooKeeper, populates `RdsKafka.spec.controller`, deletes old unbound broker PVCs, and restores broker PV reclaim policies to `Delete`.
 
 ### Pod Restarts
@@ -140,7 +140,7 @@ Allow a longer maintenance window when any of the following apply:
    kubectl patch rdskafka "$NAME" -n "$NS" --type=merge -p '{"spec":{"mode":"KRaft"}}'
    ```
 
-3. Monitor migration status and Pods until `PHASE` returns to `Active` and `MIGRATION` reaches `KRaft`:
+3. Monitor migration status and Pods:
 
    ```bash
    watch -n 5 "
@@ -152,13 +152,22 @@ Allow a longer maintenance window when any of the following apply:
 
    `MIGRATION` progresses through `PreNodePool` -> `NodePoolMigrating` -> `NodePoolMigrated` -> `KRaftMigrating` -> `KRaft`.
 
-4. Check the updated Services and reconnect applications:
+4. Resume application traffic after Stage 1 completes:
+
+   Once `MIGRATION` reaches `NodePoolMigrated` or `KRaftMigrating` and all `<name>-broker-<id>-<i>` Pods are `Ready`, broker addresses and per-broker Services will not change again during Stage 2. You do not need to wait for Stage 2 to finish before restoring traffic on multi-broker clusters (`replication.factor >= 3`, `min.insync.replicas <= replication.factor - 1`):
 
    ```bash
    kubectl -n "$NS" get svc -l "strimzi.io/cluster=$NAME"
    ```
 
-   Update external firewall rules if unpinned per-broker NodePorts or LoadBalancer IPs changed, and perform a rolling restart of any client applications not using `rebootstrap`.
+   - Update external firewall rules if unpinned per-broker NodePorts or LoadBalancer IPs changed.
+   - Perform a rolling restart of any client applications not configured with `rebootstrap`. Clients using `rebootstrap` reconnect automatically.
+
+   For single-broker clusters, or topics with `replication.factor = 1` or `min.insync.replicas` equal to `replication.factor`, wait until Step 5 completes if applications cannot tolerate the three rolling interruptions in Stage 2.
+
+5. Wait for Stage 2 to finish:
+
+   Continue watching until `PHASE` returns to `Active` and `MIGRATION` reaches `KRaft`.
   </Tab>
 </Tabs>
 
