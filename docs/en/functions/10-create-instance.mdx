@@ -1,341 +1,302 @@
 ---
 weight: 10
-sourceSHA: b557b5c17f9f2289f8f0cd2f805a5c78740b7655ad2be58dcd3eb746b7e42fd0
+i18n:
+  title:
+    en: Create Instance
+    zh: 创建实例
+title: Create Instance
 ---
 
 # Create Instance
 
-You can create a Kafka instance to build a high-throughput, low-latency real-time data pipeline to support the diverse needs of application systems in scenarios such as streaming data processing and service decoupling.
+This guide explains how to create a Kafka instance (`RdsKafka`) in **Alauda Data Services Streaming E1 (`v4.4.0`)** via CLI or Web Console.
 
-## Create Kafka Instance
+- **Supported Kafka versions**: `4.2` (default, deploys `4.2.2`) and `3.8` (optional, deploys `3.8.1-alauda.12`, reported as `3.8.1` in `Kafka.spec.kafka.version` and `ImageVersion`). Both run in **KRaft mode** only.
+- **Deployment topologies**: Choose **Dedicated Mode** (separate Controller and Broker NodePools) for production, **Combined (Shared) Mode** for smaller clusters, or **Single-Node** for development and testing. See [Architecture](../architecture.mdx#deployment-topologies) for selection criteria.
 
-### Procedure
+## Prerequisites
 
-<Tabs>
-<Tab label="CLI">
-    Create a Kafka instance via CLI:
+- The **Alauda Data Services Streaming E1 Operator** (`v4.4.0`) is installed and `Succeeded`. See [Install](../installation.mdx).
+- A `StorageClass` supporting `ReadWriteOnce` dynamic provisioning is available (with `allowVolumeExpansion: true` recommended).
+- For a 3-node cluster, at least **3 schedulable worker nodes** are available (default Pod anti-affinity schedules one broker per host).
 
-    ```bash
-    cat << EOF | kubectl -n default create -f -
-    apiVersion: middleware.alauda.io/v1
-    kind: RdsKafka
-    metadata:
-      name: my-cluster
-    spec:
-      entityOperator:
-        topicOperator:
-          resources:
-            limits:
-              cpu: 1
-              memory: 2Gi
-            requests:
-              cpu: 1
-              memory: 2Gi
-        userOperator:
-          resources:
-            limits:
-              cpu: 1
-              memory: 2Gi
-            requests:
-              cpu: 1
-              memory: 2Gi
-        tlsSidecar:
-          resources:
-            limits:
-              cpu: 200m
-              memory: 128Mi
-            requests:
-              cpu: 200m
-              memory: 128Mi
-      version: 4.1
-      replicas: 3
-      config:
-        auto.create.topics.enable: "false"
-        auto.leader.rebalance.enable: "true"
-        background.threads: "10"
-        compression.type: producer
-        default.replication.factor: "3"
-        delete.topic.enable: "true"
-        log.retention.hours: "168"
-        log.roll.hours: "168"
-        log.segment.bytes: "1073741824"
-        message.max.bytes: "1048588"
-        min.insync.replicas: "1"
-        num.io.threads: "8"
-        num.network.threads: "3"
-        num.recovery.threads.per.data.dir: "1"
-        num.replica.fetchers: "1"
-        unclean.leader.election.enable: "false"
-      resources:
-        limits:
-          cpu: 2
-          memory: 4Gi
-        requests:
-          cpu: 2
-          memory: 4Gi
-      storage:
-        size: 1Gi
-        # Replace with available storage class
-        class: sc-topolvm
-        deleteClaim: false
-      kafka:
-        listeners:
-          plain: {}
-          external:
-            type: nodeport
-            tls: false
-      mode: KRaft
-      controller:
-        replicas: 3
-        resources:
-          limits:
-            cpu: 1
-            memory: 2Gi
-          requests:
-            cpu: 1
-            memory: 2Gi
-        roles:
-          - controller
-        storage:
-          size: 1Gi
-          class: sc-topolvm
-          deleteClaim: false
-    EOF
-    ```
-  </Tab>
-  <Tab label="Web Console">
-    1. Click on **Alauda Data Services Streaming E1** in the left navigation bar.
+## Create a Production Kafka Instance (Dedicated KRaft)
 
-    2. Click on ***Namespace Name***.
-
-    3. Click on **Create Kafka Instance**.
-
-    4. Complete the relevant configurations with the following instructions.
-
-           <table>
-             <tr>
-               <th style={{width: '100px'}}>Configuration</th>
-               <th style={{width: '130px'}}>Configuration Items</th>
-               <th>Description</th>
-             </tr>
-
-             <tr>
-               <td><b>Parameter Configuration</b></td>
-               <td><b>Parameter Template</b></td>
-               <td>You can choose a system or custom parameter template. For custom parameter templates, please refer to <a href="/appservice/unified-om/para-template/custom-template">Parameter Template</a>.</td>
-             </tr>
-
-             <tr>
-               <td rowSpan={2}><b>Kafka Nodes</b></td>
-               <td><b>Broker Node Count</b></td>
-               <td>To ensure high availability of the broker, each broker will be scheduled on different nodes in the cluster.</td>
-             </tr>
-
-             <tr>
-               <td><b>Storage Class</b></td>
-               <td>If no storage class is available in the drop-down list, please contact the platform administrator to add one.</td>
-             </tr>
-
-             <tr>
-               <td rowSpan={2}><b>Access Method</b></td>
-               <td><b>Authentication Method</b></td>
-               <td>To ensure secure data transmission, it is recommended to enable encrypted authentication. For example: listening method as TLS, authentication method as SCRAM - SHA - 512.</td>
-             </tr>
-
-             <tr>
-               <td><b>Specify Host Port</b></td>
-               <td>When you use NodePort to access the cluster and open the specified host port, you can specify the service port number. <br /><b>Note</b>: When updating the instance, the ports are not interchangeable. If you need to swap ports, you can first update to another unoccupied port and then re-specify.</td>
-             </tr>
-
-             <tr>
-               <td rowSpan={2}><b>Scheduling Configuration</b></td>
-               <td><b>Node Label</b></td>
-               <td>Filter available nodes in the current cluster by labels. Pods will be scheduled on available nodes. <br /><b>Note</b>: After the instance is created, this configuration is no longer allowed to be modified.</td>
-             </tr>
-
-             <tr>
-               <td><b>Pod Tolerations</b></td>
-               <td>If available nodes are tainted, only Pods that have set tolerations will tolerate these taints and may be scheduled on nodes that match the Pod tolerations and node taints. The matching rules are as follows. <ul><li><b>Equal</b>: When the <i>key</i>, <i>value</i>, <i>effect</i> of the Pod toleration completely matches the values set in the node taint, the Pod will tolerate the node taint. </li><li><b>Exists</b>: When the <i>key</i>, <i>effect</i> of the Pod toleration matches the values in the node taint, the Pod will tolerate the node taint. </li></ul> <br /><b>Description</b>: The effect determines whether Pods that do not tolerate node taints will be assigned to nodes that have those taints. For example, an effect of NoExecute indicates that only pods that tolerate the taints (including Pods from this Kafka instance) can be scheduled, and will evict Pods that are already running on that node but do not tolerate the taints (from other instances). For more information on matching rules, refer to the <a href="https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/">Kubernetes Official Documentation</a>.</td>
-             </tr>
-           </table>
-
-    5. Click on **Create**.
-
-       When the instance status changes to **Running**, the instance has been created successfully.
-  </Tab>
-</Tabs>
-
-After creating the instance, you can check the status of the instance using the following command:
-
-```bash
-$ kubectl get rdskafka -n <namespace> -o=custom-columns=NAME:.metadata.name,VERSION:.spec.version,STATUS:.status.phase,MESSAGE:.status.reason,CreationTimestamp:.metadata.creationTimestamp
-NAME         VERSION   STATUS   MESSAGE                                   CreationTimestamp
-my-cluster   4.1       Active   <none>                                    2025-03-06T08:46:57Z
-test41       4.1       Failed   Pod is unschedulable or is not starting   2025-03-06T08:46:36Z
-```
-
-The meanings of the output table fields are as follows:
-
-| Field                | Description                                                                                                                                                                                                   |
-| :---------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| NAME              | Instance Name                                                                                                                                                                                                 |
-| VERSION           | Currently only supports version: `4.1`                                                                                                                                                         |
-| STATUS            | The current status of the instance, which may have the following statuses: <ul><li>`Creating`: The instance is being created</li><li>`Updating`: The instance is being updated</li><li>`Failed`: The instance has encountered an unrecoverable error</li><li>`Paused`: The instance has been manually paused</li><li>`Restarting`: The instance is restarting</li><li>`Active`: The instance is ready for use</li></ul> |
-| MESSAGE           | The reason for the instance's current status                                                                                                                                                                                          |
-| CreationTimestamp | The timestamp when the instance was created                                                                                                                                                                                              |
-
-## Create Single-Node Kafka Instance \{#create-single-node-kafka-instance}
-
-<Directive type="warning" title="Important Notice">
-  It is recommended to set the Broker node count to **3** when creating an instance. If your Broker node count is less than the recommended value of **3**, you will need to modify certain parameters during creation.
-</Directive>
-
-### Procedure
+Dedicated mode separates the 3-node KRaft controller quorum from the broker pool.
 
 <Tabs>
   <Tab label="CLI">
-    Create a single-node Kafka instance via CLI:
+    Create a 3-broker, 3-controller Kafka `4.2` instance (`spec.version: "4.2"`; set `"3.8"` to deploy Kafka `3.8.1-alauda.12` instead). Replace `sc-topolvm` with an available `StorageClass` in your cluster.
 
     ```bash
-    cat << EOF | kubectl -n default create -f -
+    cat << EOF | kubectl -n <namespace> create -f -
     apiVersion: middleware.alauda.io/v1
     kind: RdsKafka
     metadata:
-      name: my-cluster
+      name: my-kafka
     spec:
+      version: "4.2"
+      mode: KRaft
+      replicas: 3
+      resources:
+        requests:
+          cpu: "2"
+          memory: 4Gi
+        limits:
+          cpu: "2"
+          memory: 4Gi
+      storage:
+        size: 50Gi
+        class: sc-topolvm
+        deleteClaim: false
+      controller:
+        replicas: 3
+        roles:
+          - controller
+        resources:
+          requests:
+            cpu: "1"
+            memory: 2Gi
+          limits:
+            cpu: "1"
+            memory: 2Gi
+        storage:
+          size: 10Gi
+          class: sc-topolvm
+          deleteClaim: false
+      config:
+        auto.create.topics.enable: "false"
+        compression.type: producer
+        default.replication.factor: "3"
+        delete.topic.enable: "true"
+        log.retention.ms: "604800000"
+        log.segment.bytes: "1073741824"
+        message.max.bytes: "1048588"
+        min.insync.replicas: "2"
+        offsets.topic.replication.factor: "3"
+        transaction.state.log.replication.factor: "3"
+        transaction.state.log.min.isr: "2"
+        unclean.leader.election.enable: "false"
+      kafka:
+        authorization:
+          type: simple
+        listeners:
+          tls:
+            authentication:
+              type: scram-sha-512
+          external:
+            type: loadbalancer
+            tls: true
+            authentication:
+              type: scram-sha-512
       entityOperator:
         topicOperator:
           resources:
-            limits:
-              cpu: 1
-              memory: 2Gi
             requests:
-              cpu: 1
-              memory: 2Gi
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              cpu: 500m
+              memory: 1Gi
         userOperator:
           resources:
-            limits:
-              cpu: 1
-              memory: 2Gi
             requests:
-              cpu: 1
-              memory: 2Gi
-        tlsSidecar:
-          resources:
+              cpu: 500m
+              memory: 1Gi
             limits:
-              cpu: 200m
-              memory: 128Mi
-            requests:
-              cpu: 200m
-              memory: 128Mi
-      version: 4.1
-      replicas: 1
+              cpu: 500m
+              memory: 1Gi
+      kafkaExporter:
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 256m
+            memory: 256Mi
+    EOF
+    ```
+
+    <Directive type="note" title="Access and Security Options">
+    The example enables TLS + SCRAM-SHA-512 with simple ACL authorization and a `loadbalancer` external listener. If your cluster does not have a LoadBalancer pool, use `type: nodeport`. For all listener, authentication, and NodePort TLS hostname verification options, see [Configuring Access and Finding Connection Addresses](../how_to/20-connect.mdx).
+    </Directive>
+  </Tab>
+  <Tab label="Web Console">
+    1. In the left navigation bar, click **Alauda Data Services Streaming E1**.
+    2. Select the target ***Namespace***.
+    3. Click **Create Kafka Instance**.
+    4. Configure the creation form:
+
+       | Section | Field | Guidance |
+       | :--- | :--- | :--- |
+       | **Basics** | **Name** / **Version** | Enter a Kubernetes-compliant name and choose `4.2` (default) or `3.8`. |
+       | **Architecture** | **Controller / Broker layout** | Dedicated (**Controller Nodes** + **Broker Nodes**) is selected by default for production. Click the toggle link if you want **Controller + Broker Shared Node** (Combined mode). |
+       | **Kafka Nodes** | **Brokers** / **Controller Nodes** | Use at least **3** brokers for HA. Controller node count must be an **odd number** (`3` recommended). |
+       | **Kafka Nodes** | **Node Requirements** / **StorageClass** | Size CPU, memory, and storage per node. The Operator allocates 25% of container memory to JVM heap by default, leaving 75% for OS Page Cache. |
+       | **Parameters** | **Parameter Template** | Choose a system or custom template. For custom templates, see <ExternalSiteLink name="acp" href="/appservice/unified-om/para-template-mgt/index" children="Parameter Template Management" />. |
+       | **Access Method** | **Listener Method** / **Authentication Method** | Enable **Link encryption** (TLS) and **SCRAM-SHA-512** or **TLS** authentication for production. For NodePort, you can optionally **Specify the host port** (ports cannot be swapped in one step on later updates). |
+       | **Scheduling Configuration** | **Node Labels** / **Pod Toleration** | Restrict placement to labeled or tainted nodes. At least as many matching nodes as `max(broker replicas, controller replicas)` are required. |
+
+    5. Click **Create**. Wait until the instance status changes to **Running** (`Active` in CLI).
+  </Tab>
+</Tabs>
+
+## Create a Combined (Shared-Node) Kafka Instance
+
+In Combined mode, each Pod serves both `controller` and `broker` roles, reducing the minimum cluster size from 6 Pods to 3 Pods for smaller workloads.
+
+<Tabs>
+  <Tab label="CLI">
+    Set `spec.controller.roles: [controller, broker]` and `spec.replicas: 0` (set `spec.replicas > 0` only if you want additional broker-only Pods alongside the shared nodes):
+
+    ```bash
+    cat << EOF | kubectl -n <namespace> create -f -
+    apiVersion: middleware.alauda.io/v1
+    kind: RdsKafka
+    metadata:
+      name: my-kafka-shared
+    spec:
+      version: "4.2"
+      mode: KRaft
+      replicas: 0
+      controller:
+        replicas: 3
+        roles:
+          - controller
+          - broker
+        resources:
+          requests:
+            cpu: "2"
+            memory: 4Gi
+          limits:
+            cpu: "2"
+            memory: 4Gi
+        storage:
+          size: 30Gi
+          class: sc-topolvm
+          deleteClaim: false
       config:
-        auto.create.topics.enable: "false"
-        auto.leader.rebalance.enable: "true"
-        background.threads: "10"
-        compression.type: producer
-        delete.topic.enable: "true"
-        log.retention.hours: "168"
-        log.roll.hours: "168"
-        log.segment.bytes: "1073741824"
-        message.max.bytes: "1048588"
-        min.insync.replicas: "1"
-        num.io.threads: "8"
-        num.network.threads: "3"
-        num.recovery.threads.per.data.dir: "1"
-        num.replica.fetchers: "1"
-        unclean.leader.election.enable: "false"
-        ## Ensure that the following parameter configurations are correct
-        default.replication.factor: "1"
-        offsets.topic.replication.factor: 1
-        transaction.state.log.replication.factor: 1
-        transaction.state.log.min.isr: 1
-      resources:
-        limits:
-          cpu: 2
-          memory: 4Gi
-        requests:
-          cpu: 2
-          memory: 4Gi
-      storage:
-        size: 1Gi
-        # Replace with available storage class
-        class: local-path
-        deleteClaim: false
+        default.replication.factor: "3"
+        min.insync.replicas: "2"
+        offsets.topic.replication.factor: "3"
+        transaction.state.log.replication.factor: "3"
+        transaction.state.log.min.isr: "2"
       kafka:
         listeners:
           plain: {}
           external:
             type: nodeport
             tls: false
-      mode: KRaft
-      controller:
-        roles:
-          - controller
-        # Currently the same as Kafka broker
-        replicas: 1
-        resources:
-          limits:
-            cpu: 1
-            memory: 2Gi
-          requests:
-            cpu: 1
-            memory: 2Gi
-        # Storage maintained the same as Kafka broker
-        storage:
-          size: 1Gi
-          # Replace with available storage class
-          class: local-path
-          deleteClaim: false
     EOF
     ```
   </Tab>
   <Tab label="Web Console">
-    1. Click on **Alauda Data Services Streaming E1** in the left navigation bar.
-
-    2. Click on ***Namespace Name***.
-
-    3. Click on **Create Kafka Instance**.
-
-    4. Click on **Expand Instance Parameters** and set the following parameter values to **1**:
-
-           <table>
-             <tr>
-               <th style={{width: '150px'}}>Parameter</th>
-               <th>Configuration Value</th>
-               <th>Description</th>
-             </tr>
-             <tr>
-               <td>`default.replication.factor`</td>
-               <td>1</td>
-               <td>The replication factor for automatically created topics</td>
-             </tr>
-             <tr>
-               <td>`offsets.topic.replication.factor`</td>
-               <td>1</td>
-               <td>Replication factor for the offsets topic</td>
-             </tr>
-
-             <tr>
-               <td>`transaction.state.log.replication.factor`</td>
-               <td>1</td>
-               <td>Replication factor for the transaction state log</td>
-             </tr>
-
-             <tr>
-               <td>`transaction.state.log.min.isr`</td>
-               <td>1</td>
-               <td>Minimum in-sync replicas for the transaction state log</td>
-             </tr>
-           </table>
-
-    5. Complete other configurations.
-
-    6. Switch to the YAML editing page and change the values of `spec.replicas` and `spec.controller.replicas` to 1
-
-    7. Click on **Create**.
-
-       When the instance status changes to **Running**, the instance has been created successfully.
+    1. Open **Alauda Data Services Streaming E1** > ***Namespace*** > **Create Kafka Instance**.
+    2. In the **Kafka Nodes** section, click **click to switch to the Controller and Broker shared node configuration**.
+    3. Set **Shared Nodes** to `3` (must be odd) and configure CPU, memory, and storage. Leave **More Broker Node** at `0` unless you want additional broker-only nodes.
+    4. Complete **Access Method**, **Parameters**, and **Scheduling Configuration**, then click **Create**.
   </Tab>
 </Tabs>
+
+## Create Single-Node Kafka Instance \{#create-single-node-kafka-instance}
+
+<Directive type="warning" title="Development and Testing Only">
+A single-node Kafka instance provides no replication or failover. Because internal topics (`__consumer_offsets`, `__transaction_state`) default to a replication factor of `3`, you **must** override those replication parameters to `1` when deploying fewer than 3 brokers; otherwise consumers and transactions will fail to initialize.
+</Directive>
+
+<Tabs>
+  <Tab label="CLI">
+    ```bash
+    cat << EOF | kubectl -n <namespace> create -f -
+    apiVersion: middleware.alauda.io/v1
+    kind: RdsKafka
+    metadata:
+      name: my-kafka-dev
+    spec:
+      version: "4.2"
+      mode: KRaft
+      replicas: 0
+      controller:
+        replicas: 1
+        roles:
+          - controller
+          - broker
+        resources:
+          requests:
+            cpu: "1"
+            memory: 2Gi
+          limits:
+            cpu: "1"
+            memory: 2Gi
+        storage:
+          size: 10Gi
+          class: sc-topolvm
+          deleteClaim: true
+      config:
+        auto.create.topics.enable: "false"
+        default.replication.factor: "1"
+        min.insync.replicas: "1"
+        offsets.topic.replication.factor: "1"
+        transaction.state.log.replication.factor: "1"
+        transaction.state.log.min.isr: "1"
+      kafka:
+        listeners:
+          plain: {}
+          external:
+            type: nodeport
+            tls: false
+    EOF
+    ```
+  </Tab>
+  <Tab label="Web Console">
+    1. Open **Alauda Data Services Streaming E1** > ***Namespace*** > **Create Kafka Instance**.
+    2. Click **Expand Instance Parameters** and set all four parameters to `1`:
+
+       | Parameter | Value | Purpose |
+       | :--- | :--- | :--- |
+       | `default.replication.factor` | `1` | Default replication factor for newly created topics |
+       | `offsets.topic.replication.factor` | `1` | Replication factor for `__consumer_offsets` |
+       | `transaction.state.log.replication.factor` | `1` | Replication factor for `__transaction_state` |
+       | `transaction.state.log.min.isr` | `1` | Minimum in-sync replicas for `__transaction_state` |
+
+    3. Complete the remaining form fields, switch to **YAML** view if needed, and set the node count to `1` (`spec.controller.replicas: 1` with `roles: [controller, broker]` and `spec.replicas: 0`, or `spec.replicas: 1` and `spec.controller.replicas: 1` for dedicated 1+1).
+    4. Click **Create** and wait for the instance status to become **Running**.
+  </Tab>
+</Tabs>
+
+## Verify Instance Status
+
+Check the `RdsKafka` resource, underlying `Kafka` / `KafkaNodePool` resources, and Pods:
+
+```bash
+kubectl -n <namespace> get rdskafka -o custom-columns="NAME:.metadata.name,VERSION:.spec.version,MODE:.spec.mode,PHASE:.status.phase,REASON:.status.reason,CREATED:.metadata.creationTimestamp"
+kubectl -n <namespace> get kafka,kafkanodepool,pods -l strimzi.io/cluster=<instance>
+```
+
+Expected output when healthy:
+
+```console
+NAME       VERSION   MODE    PHASE    REASON   CREATED
+my-kafka   4.2       KRaft   Active   <none>   2026-12-02T03:27:52Z
+
+NAME                                READY   METADATA STATE   WARNINGS
+kafka.kafka.strimzi.io/my-kafka     True    KRaft            False
+
+NAME                                               DESIRED REPLICAS   ROLES            NODEIDS
+kafkanodepool.kafka.strimzi.io/broker-9dd53e       3                  ["broker"]       [0,1,2]
+kafkanodepool.kafka.strimzi.io/controller-9dd53e   3                  ["controller"]   [3,4,5]
+```
+
+| `RdsKafka` Phase | Meaning |
+| :--- | :--- |
+| `Creating` | Operator is provisioning NodePools, Pods, Services, and certificates. |
+| `Active` | All brokers, controllers, and supporting Pods are running and ready. |
+| `Updating` | A spec, configuration, listener, or version change is rolling out. |
+| `Restarting` | A manual rolling restart is in progress. |
+| `Failed` | Reconciliation failed; inspect `status.reason` and see [Instance Not Ready](../trouble_shooting/10-instance-not-ready.mdx). |
+
+## Next Steps
+
+- Create users and ACLs: [User Management](./20-user.mdx)
+- Create topics: [Topic Management](./30-topic.mdx)
+- Configure client connections and verify TLS: [Configuring Access](../how_to/20-connect.mdx) and [Client Configuration Reference](../how_to/40-config.mdx)

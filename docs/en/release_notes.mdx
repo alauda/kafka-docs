@@ -4,11 +4,56 @@ i18n:
   title:
     en: Release Notes
     zh: 发版说明
+title: Release Notes
 ---
 
 # Release Notes
 
-Alauda Streaming Service for Kafka is renamed **Alauda Data Services Streaming E1**. Only the display name changes: the Operator package `strimzi-kafka-operator`, the custom resources and their API groups keep their names, so existing instances and upgrades are unaffected. The notes below use the new name throughout.
+Alauda Streaming Service for Kafka is renamed **Alauda Data Services Streaming E1**. Only the display name changes: the Operator package `strimzi-kafka-operator`, the custom resources, and their API groups keep their names, so existing instances and upgrades are unaffected. The notes below use the new name throughout.
+
+## Compatibility and Support Matrix
+
+The following table shows the compatibility matrix between **Alauda Data Services Streaming E1** and **Alauda Container Platform (ACP)** versions:
+
+| Alauda Data Services Streaming E1 Version | Kafka Versions | ACP Version |
+| :--- | :--- | :--- |
+| **`v4.4.x`** | `4.2.2` (default), `3.8.1-alauda.12` (KRaft) | `v4.1`, `v4.2`, `v4.3`, `v4.4`, `v4.5` |
+| `v4.3.x` | `4.2.0` (KRaft) | `v4.1`, `v4.2`, `v4.3`, `v4.4`, `v4.5` |
+| `v4.2.x` | `4.1.1`, `4.1.2` (KRaft) | `v4.1`, `v4.2` |
+| `v4.1.x` | `3.8.1`, `2.8.2` (with Kafka 2 Operator) | `v4.1`, `v4.2` |
+| `v4.0.x` | `3.8.1`, `2.8.2` (with Kafka 2 Operator) | `v4.0` |
+
+## v4.4.0
+
+### New and Optimized Features
+
+#### Dual Kafka Runtime Support: Kafka 4.2.2 (Default) and Kafka 3.8.1-alauda.12 (KRaft)
+- Added support for **Apache Kafka `4.2.2`** as the default runtime for new instances and **`3.8.1-alauda.12`** as an optional KRaft runtime. `3.8.1-alauda.12` is a production distribution built from Apache Kafka `3.8.1` with **13 security patches (14 CVEs)** and **13 KRaft stability backports** (not a pre-release build).
+- To preserve Strimzi version parsing and upgrade compatibility for existing `3.8.1` clusters, Kubernetes CR fields (`Kafka.spec.kafka.version` and `ImageVersion`) keep `3.8.1` (and `RdsKafka.spec.version` uses `"3.8"`), while the running broker distribution and JARs report `3.8.1-alauda.12`.
+- Each offered minor version ships its latest verified patch release. Existing instances with an omitted `spec.version` stay on their current minor line rather than switching automatically.
+- Upgrading an instance's Kafka minor version (for example, `3.8` → `4.2`) automatically updates the cluster's KRaft `metadataVersion` to match the target release; minor version upgrades are irreversible and downgrading to an earlier minor version is rejected.
+
+#### Strimzi 0.51.0 Rebase and ACP 4.1+ Baseline
+- Rebased the underlying Strimzi Cluster Operator from `0.48.0` to **`0.51.0`** (underlying Strimzi CRDs continue to be managed on `v1beta2` behind the `middleware.alauda.io/v1` `Rds*` API layer).
+- Minimum required Alauda Container Platform (ACP) version is now **`4.1+`**.
+- The Kafka manager automatically maps the `RdsKafkaUser` scalar `operation` ACL field to Strimzi `0.51.0`'s plural `operations` array during normal reconciliation; no changes to existing `RdsKafkaUser` manifests are required.
+
+#### Unified `kafka-operator` Manager and Aggregated `kafka-apiserver`
+- Split Kafka instance management out of `rds-operator` into the dedicated `kafka-operator` component running alongside Strimzi Cluster Operator.
+- Added the aggregated API server (`kafka.middleware.alauda.io/v1alpha1`) for broker-connected operations (topic and partition inspection, partition expansion, replica reassignment, topic import, and consumer group lag queries), removing the Kafka 3.8+ Web Console dependency on `rds-api`.
+
+#### Monitoring, Exporter, and MirrorMaker 2 Metrics Improvements
+- Upgraded `kafka-exporter` (`IBM/sarama v1.61.1`), fixing consumer-protocol (KIP-848) group member reporting and intermittent missing lag-sum series.
+- Added `kafka_consumergroup_lag_sum` and `kafka_consumergroup_members` to the `kafka-service-monitor` Prometheus keep-list.
+- Fixed MirrorMaker 2 `MirrorSourceConnector` JMX exporter rules for Kafka 4.x (`source=` MBean key) and added automatic in-place ConfigMap updates for existing `RdsMirrorMaker2` instances.
+- Shipped the built-in **Strimzi KRaft** controller quorum Grafana dashboard (`kafka-kraft-grafana-dashboard`).
+
+#### Updated Lifecycle Policy
+- Starting with `v4.4.0`, every minor release is supported for **2 years**: **1 year of Active (Full) Support** followed by **1 year of Maintenance Support**.
+- `v4.3.x` reaches End of Support **2 to 3 months** after the `v4.4.0` release. See [Lifecycle Policy](./lifecycle_policy.mdx).
+
+### Upgrade and Compatibility Notices
+- Independently managed community `KafkaUser` resources (not created through `RdsKafkaUser`) must migrate `acls[].operation` to `acls[].operations` before upgrading to `v4.4.0`. See [Upgrade](./upgrade.mdx).
 
 ## v4.3.2
 
@@ -71,40 +116,32 @@ Alauda Streaming Service for Kafka is renamed **Alauda Data Services Streaming E
 
 ### New and Optimized Features
 
-#### Kafka data transfer support
-
+#### Kafka Data Transfer Support
 Supports data transfer configuration through the Data Services view, using MirrorMaker 2 to achieve:
-- Supports viewing transfer status.
-- Supports monitoring and alert metrics.
-- Supports MirrorMaker 2 configuration and management.
+- Viewing transfer status.
+- Monitoring and alert metrics.
+- MirrorMaker 2 configuration and management.
 
-#### Kraft mode support
-
-Supports the creation of KRaft mode instances (3.x versions only). Kraft mode will gradually replace ZooKeeper mode.
-A migration plan from ZooKeeper mode to Kraft mode is available.([migrate to kraft](../how_to/50-migrate-to-kraft.mdx))
-
+#### KRaft Mode Support
+Supports creating KRaft mode instances (3.x versions only). KRaft mode replaces ZooKeeper mode.
+A migration procedure from ZooKeeper mode to KRaft mode is documented in [Migrate from ZooKeeper to KRaft Mode](./how_to/50-migrate-to-kraft.mdx).
 
 ## v4.0.0
 
 ### New and Optimized Features
 
 #### Component-Platform Decoupling
-
-Alauda Data Services Streaming E1's lifecycle has been decoupled from platform's, which means when customer needs a certain feature or a bug fix, Kafka team can release immediately instead of waiting for the platform release together.
+Alauda Data Services Streaming E1's lifecycle has been decoupled from the platform lifecycle, enabling independent feature and security releases.
 
 #### Real-Time Logs on Component Details Page
-
-The logs on Kafka details page have been replaced with real-time logs that update instantly, facilitating troubleshooting and issue analysis.
+The logs on the Kafka details page have been replaced with real-time logs that update immediately to facilitate troubleshooting.
 
 #### External Access via LoadBalancer for Kafka
+LoadBalancer access is now supported for Kafka. When creating an instance, users can expose services externally through a `LoadBalancer` Service. Compared to NodePort, LoadBalancer provides stable addresses and standard port exposure (`9094`) and is recommended for production environments.
 
-LoadBalancer access is now supported for Kafka. When creating an instance, users can choose to expose services externally through a LoadBalancer-type Service.
-
-Compared to NodePort, LoadBalancer provides better high availability, performance, and supports standard port exposure. It is recommended to use the LoadBalancer method in production environments.
-
-`Limitations`
-
-When using LoadBalancer, ensure that the cluster has available external address pools. We recommend using MetalLB to create external address pools for the cluster.
+<Directive type="note" title="Prerequisites">
+When using LoadBalancer, ensure that the cluster has an available external IP address pool (for example, configured with MetalLB).
+</Directive>
 
 ### Fixed Issues
 

@@ -1,42 +1,143 @@
 ---
 weight: 10
-sourceSHA: f205f13fc090c5e11169fbe196072d4c320b9802fe958e966b54b2951c35986b
+i18n:
+  title:
+    en: Scaling, Sizing, and Partition Rebalancing
+    zh: 扩缩容、规格规划与分区均衡
+title: Scaling, Sizing, and Partition Rebalancing
 ---
 
-# Specification Changes
+# Scaling, Sizing, and Partition Rebalancing
 
-As data volume grows, it is essential to expand capacity in a timely manner before resource usage approaches the storage quota to ensure the continuous availability of services.
+Changing CPU, memory, storage, or replica counts on an `RdsKafka` resource is covered in [Update Instance](../functions/50-update-instance.mdx). This guide covers the engineering practices **around** scaling that the Operator does not automate: JVM vs. OS Page Cache sizing, rebalancing partitions after adding brokers, safely draining brokers before scale-in, and expanding storage cleanly.
 
-## Restriction Notes
+## Sizing: JVM Heap vs. OS Page Cache \{#sizing-memory}
 
-1. If you have made scheduling-related settings for the current instance, changes in the number of replicas must comply with the current scheduling configuration.
-2. It is recommended to scale all nodes to the same specification, as expanding the storage capacity of a single Broker can lead to storage imbalance. The storage capacity on the expanded Broker may be overused, while the storage capacity on other Brokers may not be fully utilized. In this case, it may be necessary to migrate existing data to achieve a balanced distribution across the new storage space. This means that some data may need to be migrated from the original Broker to the expanded Broker, introducing complexity and additional operations for data migration. To avoid these issues, it is advisable to keep the storage capacity of Brokers equal or as close as possible when expanding the Kafka cluster. This will enable a balanced distribution of data and load, enhancing the performance and reliability of the cluster.
-3. When changing CPU and memory resources, please evaluate based on workload requirements and resource availability to avoid expansion failures due to resources being either too small or too large, which may prevent the instance from being started normally.
+Kafka relies heavily on the Linux OS Page Cache for sequential writes and zero-copy consumer reads. Giving too much container memory to the JVM heap starves the page cache and risks container OOM kills.
 
-## Procedure
+- **Operator default**: When `spec.kafka.jvmOptions` (or `spec.controller.jvmOptions`) is omitted, `kafka-manager` sets `-Xms` and `-Xmx` to **25% of the container memory limit**, leaving **75% for the OS Page Cache** and off-heap buffers.
+- **Recommended ceiling**: Keep JVM heap between `2 GiB` and `6–8 GiB` on production brokers even on large-memory nodes (`16–32 GiB+` container memory), so the remainder accelerates page-cache reads.
+- **Uniform broker sizing**: Keep CPU, memory, and PVC size identical across all brokers. Uneven broker sizes lead to disk exhaustion on smaller brokers unless partitions are manually weighted.
 
-<Tabs>
-  <Tab label="CLI">
-    To change the instance specifications, you can control it through the field `spec.resources`.
+### Reference Resource Profiles
 
-    ```bash
-    # Set the instance specifications to cpu:300m, memory: 300Mi
-    kubectl -n <namespace> patch rdskafka <name> --type=merge --patch='{"spec": {"resources":{"limits":{"cpu": "2","memory":"4Gi"},"requests":{"cpu":"2", "memory":"4Gi"}}}}'
-    ```
-  </Tab>
-  <Tab label="Web Console">
-    1. In the left navigation bar, click **Alauda Data Services Streaming E1**.
+| Profile | Brokers | Controllers | Broker CPU / Mem | Controller CPU / Mem | Broker PVC |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Dev / Test** | 1 (Combined) | shared | `1` / `2 GiB` | shared | `10–20 GiB` |
+| **Standard Production** | 3 (Dedicated) | 3 (Dedicated) | `2–4` / `4–8 GiB` | `1` / `2 GiB` | `100+ GiB` SSD |
+| **High Throughput** | 5+ (Dedicated) | 3 (Dedicated) | `4–8` / `16–32 GiB` | `2` / `4 GiB` | `500+ GiB` local SSD |
 
-    2. Click on ***namespace name***.
+To override the automatic 25% heap ratio explicitly:
 
-    3. Click on ***instance name***.
+```yaml
+spec:
+  resources:
+    requests:
+      cpu: "4"
+      memory: 16Gi
+    limits:
+      cpu: "4"
+      memory: 16Gi
+  kafka:
+    jvmOptions:
+      -Xms: 4096m
+      -Xmx: 4096m
+```
 
-    4. Under the **Details** tab, click on **Specification Changes** above the topology.
+## Scaling Out Brokers and Rebalancing Partitions \{#scale-out}
 
-    5. Fill in the desired number of replicas and new specifications for the corresponding resources.
+<Directive type="warning" title="New Brokers Receive Zero Existing Partitions Automatically">
+Increasing `spec.replicas` provisions new broker Pods and PVCs, but **existing topic partitions stay on the original brokers** (Cruise Control automatic rebalancing is not enabled by default). Only newly created topics (or newly added partitions) are placed on the new brokers unless you explicitly reassign existing partitions.
+</Directive>
 
-    6. Click **Update**.
-  </Tab>
-</Tabs>
+### Step 1: Check Prerequisites
 
-Wait a moment, and you will see the corresponding changes in **Specifications** in the topology.
+1. **Schedulable nodes**: Confirm the cluster has enough worker nodes to satisfy default hard Pod anti-affinity (`kubernetes.io/hostname`) and any `nodeAffinity` / `tolerations`.
+2. **External NodePort overrides**: If you pinned per-broker `nodePort` or `advertisedHost` entries under `spec.kafka.listeners.external.overrides.brokers`, add entries for the new broker node IDs in the same update. See [Configuring Access](./20-connect.mdx#pinning-the-node-ports).
+
+### Step 2: Scale Up `spec.replicas`
+
+Increase `spec.replicas` via [Update Instance](../functions/50-update-instance.mdx) and wait until every broker Pod is `Running` and `Ready`:
+
+```bash
+kubectl -n <namespace> get kafkanodepool,pods -l strimzi.io/cluster=<instance>
+```
+
+Note the new broker node IDs from `KafkaNodePool` (for example, adding a 4th broker to a 3-broker + 3-controller cluster assigns node ID `6` or `3` depending on pool allocation—always inspect `status.nodeIds`).
+
+### Step 3: Rebalance Existing Partitions onto the New Broker(s)
+
+Choose the method that fits your scale:
+
+- **For individual topics**: Use [Topic Management — Reassign Partition Replicas](../functions/30-topic.mdx#reassign-partition-replicas-manage-partition) (Web Console **Manage Partition** or `kafka-apiserver` `PartitionReassignment`).
+- **For bulk topics with replication throttling (recommended for large production topics)**: Use `kafka-reassign-partitions.sh` inside a broker Pod (or from an admin container) with `--throttle` to avoid saturating production network and disk bandwidth:
+
+  ```bash
+  # 1. Create a list of topics to move
+  cat > topics-to-move.json << 'EOF'
+  {
+    "version": 1,
+    "topics": [
+      {"topic": "orders"},
+      {"topic": "payments"}
+    ]
+  }
+  EOF
+
+  # 2. Generate a balanced reassignment plan across broker IDs (replace with your actual broker IDs)
+  kafka-reassign-partitions.sh --bootstrap-server <bootstrap-address> \
+    --command-config client.properties \
+    --topics-to-move-json-file topics-to-move.json \
+    --broker-list "0,1,2,6" --generate
+
+  # 3. Save the proposed assignment JSON to reassignment.json, then execute with a bandwidth throttle (e.g., 50 MB/s)
+  kafka-reassign-partitions.sh --bootstrap-server <bootstrap-address> \
+    --command-config client.properties \
+    --reassignment-json-file reassignment.json \
+    --throttle 52428800 --execute
+
+  # 4. Monitor progress until every partition reports "completed successfully"
+  kafka-reassign-partitions.sh --bootstrap-server <bootstrap-address> \
+    --command-config client.properties \
+    --reassignment-json-file reassignment.json --verify
+  ```
+
+<Directive type="note" title="Remove the Throttle After Reassignment">
+Running `--verify` once all reassignments have completed automatically clears the broker replication throttle applied by `--throttle`.
+</Directive>
+
+## Scaling In Brokers Safely \{#scale-in}
+
+Never reduce `spec.replicas` while the broker(s) being removed still host partition replicas—Strimzi blocks or stalls scale-in if replicas remain on removed brokers, or partitions can lose redundancy.
+
+1. **Identify the broker ID(s) to remove**: Scaling down removes the highest node ID(s) in the broker `KafkaNodePool`. Verify `status.nodeIds`:
+   ```bash
+   kubectl -n <namespace> get kafkanodepool -l strimzi.io/cluster=<instance> -o wide
+   ```
+2. **Reassign all partition replicas off the retiring broker(s)** (including internal topics like `__consumer_offsets` if hosted there) using `kafka-reassign-partitions.sh` targeting only the remaining broker IDs.
+3. **Confirm zero partitions remain on the retiring broker ID**:
+   ```bash
+   kafka-log-dirs.sh --bootstrap-server <bootstrap-address> \
+     --command-config client.properties \
+     --broker-list <retiring-broker-id> --describe
+   ```
+   Confirm every topic/partition list is empty on that broker.
+4. **Decrease `spec.replicas`** via [Update Instance](../functions/50-update-instance.mdx) and verify remaining brokers stay `Active` with zero under-replicated partitions.
+5. **Clean up unused PVCs** if `deleteClaim: false` left the retiring broker's PVC behind.
+
+## Expanding Storage Capacity \{#storage-expansion}
+
+1. Verify that the `StorageClass` supports online expansion (`ALLOWVOLUMEEXPANSION=true`):
+   ```bash
+   kubectl get storageclass <storage-class-name>
+   ```
+2. Increase `spec.storage.size` (or `spec.controller.storage.size`) via [Update Instance](../functions/50-update-instance.mdx#expand-storage-capacity).
+3. Verify both the Kubernetes PVC capacity and the mounted filesystem size inside each broker Pod:
+   ```bash
+   kubectl -n <namespace> get pvc -l strimzi.io/cluster=<instance>,strimzi.io/kind=Kafka
+   kubectl -n <namespace> exec <instance>-broker-<suffix>-0 -c kafka -- df -h /var/lib/kafka
+   ```
+
+<Directive type="warning" title="Storage Cannot Be Shrunk">
+Kubernetes does not support reducing PVC capacity. If a cluster is severely over-provisioned on disk, provision a new instance with the desired disk size and migrate data with [Data Synchronization](../functions/100-data-sync/10-setup.mdx).
+</Directive>

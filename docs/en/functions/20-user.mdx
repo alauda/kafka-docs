@@ -183,6 +183,7 @@ though the connection succeeds. See
 </Directive>
 
 <Directive type="info" title="Notes">
-  - User passwords or certificates are stored in a secure dictionary.
-  - It is recommended to regularly update passwords for users using SCRAM-SHA-512 authentication to enhance security.
+  - User passwords and client certificates are stored in a Kubernetes Secret with the same name as the `RdsKafkaUser` resource.
+  - Rotate SCRAM-SHA-512 passwords regularly. When using `v4.4.0` (Strimzi `0.51.0`), `RdsKafkaUser` keeps the singular `operation` field in its public API; `kafka-manager` automatically translates it to Strimzi's plural `operations` array on the underlying `KafkaUser`.
+  - To delete a user via CLI, run `kubectl -n <namespace> delete rdskafkauser <user>`.
 </Directive>

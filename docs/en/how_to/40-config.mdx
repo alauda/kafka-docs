@@ -391,7 +391,7 @@ against a 4.2 broker and merely print a deprecation warning. The other tools, in
 `kafka-topics.sh` and `kafka-broker-api-versions.sh`, have always used `--command-config`.
 </Directive>
 
-### Testing from inside the cluster
+### Testing from inside the cluster \{#testing-from-inside-the-cluster}
 
 The tools ship inside the broker image, which is the quickest way to check an instance without
 installing a client. The trust material is already mounted in the broker pod, so only the
@@ -532,7 +532,7 @@ props.put("ssl.keystore.key", Files.readString(Path.of("/home/kafka/user.key")))
 This form reads the material straight out of a mounted Secret and keeps it in memory, so no
 combined `user.pem` file has to be produced.
 
-### Spring Boot
+### Spring Boot \{#spring-boot}
 
 Spring Boot maps the common settings onto `spring.kafka.*` and passes anything else straight through
 to the Kafka client. No Java code is needed for the connection itself — it is entirely
@@ -770,7 +770,7 @@ mounted Secret contents in place, so a renewed certificate reaches the client wi
 image — the client still has to reload it or restart.
 </Directive>
 
-## Troubleshooting
+## Troubleshooting \{#troubleshooting}
 
 The messages below are the exact text a Kafka 4.x Java client prints for each cause.
 

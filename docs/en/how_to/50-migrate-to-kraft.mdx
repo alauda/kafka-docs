@@ -1,69 +1,92 @@
 ---
 weight: 50
+i18n:
+  title:
+    en: Migrate Legacy Clusters to KRaft and Kafka 4.2
+    zh: 迁移遗留集群至 KRaft 与 Kafka 4.2
+title: Migrate Legacy Clusters to KRaft and Kafka 4.2
 ---
 
-# Migrate from ZooKeeper to KRaft Mode
+# Migrate Legacy Clusters to KRaft and Kafka 4.2
 
-Starting from Kafka 4.0, ZooKeeper mode will no longer be supported. The operator will also remove support for ZooKeeper mode in future versions. It is recommended to migrate your Kafka instances to KRaft mode as soon as possible.
+Starting with `v4.2.x` (including **`v4.4.0`**), Alauda Data Services Streaming E1 supports **KRaft mode only** (`Kafka 4.2.2` and `3.8.1-alauda.12`). ZooKeeper mode and the legacy Kafka `2.x` Operator are not supported.
 
-<Directive type="info" title="Important Version Note">
-- **v4.2.x operator only supports KRaft mode**: ZooKeeper mode has been completely removed in v4.2.x.
-- **Migration must be completed before upgrading to v4.2.x**: If you plan to upgrade to Alauda Data Services Streaming E1 v4.2.x, you must migrate all your instances to KRaft mode using the v4.1.x operator first.
-- **v4.2.x cannot perform migration**: The v4.2.x operator does not support ZooKeeper mode and cannot handle migration from ZooKeeper to KRaft. You must complete migration while still on v4.1.x.
+Choose the migration path matching your current cluster:
+
+| Current Cluster | Migration Path | In-Place? |
+| :--- | :--- | :---: |
+| **Kafka `3.8.1` (ZooKeeper mode) on `v4.1.x`** | [Path A: In-Place ZooKeeper-to-KRaft Migration](#path-a-zookeeper-to-kraft) on `v4.1.x`, then upgrade Operator to `v4.4.0`. | Yes |
+| **Kafka `2.5` / `2.7` / `2.8` (Kafka 2 Operator)** | [Path B: Cross-Cluster Migration via MirrorMaker 2](#path-b-kafka-2x-migration) into a new `v4.4.0` instance. | No |
+
+---
+
+## Path A: In-Place ZooKeeper-to-KRaft Migration (`v4.1.x` Only) \{#path-a-zookeeper-to-kraft}
+
+<Directive type="warning" title="Complete Migration on v4.1.x Before Upgrading to v4.4.0">
+- **`v4.2.x`–`v4.4.0` operators cannot perform ZooKeeper-to-KRaft migration.** Stay on `v4.1.x` until every instance reports `MODE=KRaft` and `PHASE=Active`.
+- **Irreversible**: Rolling back from KRaft to ZooKeeper is not supported.
+- **Pod and Service rename**: After migration, Pod and per-broker Service names change from `<name>-kafka-<i>` to `<name>-broker-<hash>-<i>`. Clients using the `<name>-kafka-bootstrap` or `<name>-kafka-external-bootstrap` Service addresses require no change; clients hard-coding per-broker Pod DNS names must be updated.
 </Directive>
 
- <Directive type="warning" title="Migration Considerations">
- - **Service Interruption**: The migration process may cause temporary service interruptions.
- - **Connection Changes**: After migration, pod names and service (svc) names will change, which may cause connection addresses to shift. It is critical to update the access addresses of your instances promptly post-migration.If you connect to the Kafka instance using the bootstrap or external-bootstrap services, the access address will remain unchanged and no updates are needed.
- - **Irreversible**: Once migrated to KRaft, rolling back to ZooKeeper mode is not supported
- </Directive>
+### Prerequisites
 
-## Prerequisites
+1. Operator version is **`v4.1.x`** and the instance runs Kafka **`3.8.1`** (KRaft migration requires Kafka `>= 3.8`).
+2. The instance is healthy (`Active`, zero under-replicated or offline partitions).
+3. Identify instances still running in ZooKeeper mode:
+   ```bash
+   kubectl get rdskafka -A -o custom-columns="NAMESPACE:.metadata.namespace,NAME:.metadata.name,VERSION:.spec.version,MODE:.spec.mode,PHASE:.status.phase"
+   ```
 
-- Kafka version must be **3.8** or higher
-- Notify consumers/producers about potential temporary disruptions
-- Ensure the Kafka cluster is healthy and fully operational
-- Verify the current mode of your Kafka instances:
-  ```bash
-  kubectl get rdskafka -A -o custom-columns="NAME:.metadata.name,NAMESPACE:.metadata.namespace,MODE:.spec.mode,PHASE:.status.phase"
-  ```
-  This will help you identify which instances are still in ZooKeeper mode and need migration.
+### Migration Procedure (CLI)
 
-## Migration Steps
+1. Trigger migration by patching `spec.mode` to `KRaft`:
+   ```bash
+   kubectl -n <namespace> patch rdskafka <instance> --type=merge -p '{"spec":{"mode":"KRaft"}}'
+   ```
+2. Monitor phase transitions (`Migrating` → `Active`):
+   ```bash
+   kubectl -n <namespace> get rdskafka <instance> -w
+   kubectl -n <namespace> get kafka <instance> -o custom-columns="NAME:.metadata.name,METADATA_STATE:.status.kafkaMetadataState,READY:.status.conditions[?(@.type=='Ready')].status"
+   ```
+   Wait until `RdsKafka` reports `Active` and `Kafka` reports `METADATA_STATE=KRaft` and `READY=True`.
 
-<Tabs>
-  <Tab label="CLI">
-1. First, check the current mode of your Kafka instances:
-    ```bash
-    kubectl get rdskafka -A -o custom-columns="NAME:.metadata.name,NAMESPACE:.metadata.namespace,MODE:.spec.mode,PHASE:.status.phase"
-    ```
-2. Patch the Kafka instance to switch to KRaft mode:
-    ```bash
-    kubectl patch rdsKafka <name> -n <namespace> --type=merge -p '{"spec":{"mode":"KRaft"}}'
-    ```
-3. Monitor the migration status:
-    ```bash
-    kubectl get rdsKafka <name> -n <namespace> -o jsonpath='{.status.phase}'
-    ```
-    The status will progress through:
-    - `Migrating`: Migration in progress
-    - `Active`: Migration completed successfully
-  </Tab>
+### Post-Migration Checks
 
-</Tabs>
+1. Verify producers and consumers connect cleanly and can read/write critical application topics.
+2. Retire any external monitoring or administrative scripts that relied on the removed `--zookeeper` CLI flag.
+3. Once all instances in the cluster are confirmed `KRaft` and `Active`, proceed to [Upgrade to v4.4.0](../upgrade.mdx).
 
-## Post-Migration Steps
+---
 
- <Directive type="warning" title="Migration Considerations">
-If your applications are not using the **bootstrap** or **external-bootstrap** services (e.g., whether Internal access or External access, they are using IPs and ports associated with `<name>-kafka-<i>.<namespace>.svc.cluster.local`), you must update their connection configurations.
- </Directive>
+## Path B: Migrate Legacy Kafka `2.x` Clusters via MirrorMaker 2 \{#path-b-kafka-2x-migration}
 
-1. **Validate Client Connectivity & Data Integrity**:
-   - Verify that all producer and consumer applications can connect to the Kafka cluster successfully (check logs for connection errors, timeouts, or authentication issues).
-   - Perform test production/consumption: Send test messages through producers and confirm they are received by consumers without data loss or corruption.
-   - Validate that critical topics are accessible and retain all pre-migration data.
+Legacy Kafka `2.5.0`, `2.7.0`, and `2.8.2` instances have no in-place upgrade path to `v4.4.0`. Migrate them cleanly to a new `v4.4.0` KRaft instance (`4.2.2` or `3.8.1-alauda.12`) using MirrorMaker 2 (`RdsMirrorMaker2`).
 
-2. **Monitor Performance**:
-   - Keep an eye on controller performance
-   - Monitor partition handling and metadata operations
+### Step 1: Audit Client Compatibility
 
+- **Target Kafka `4.2.2`**: Every Java client (including Spring Boot / Flink / Connect) must use `kafka-clients >= 2.1` (Spring Boot `>= 2.2`). Applications still on `kafka-clients < 2.1` must either upgrade their client library or target a `v4.4.0` Kafka **`3.8.1-alauda.12`** (`spec.version: "3.8"`) instance first.
+- **ACL difference when upgrading clients to 4.x**: While a `4.x` client still talks to a `2.5`/`2.7` cluster with ACLs enabled, idempotent producers require cluster-level `IdempotentWrite` on the old `2.x` cluster (not required on `3.8` or `4.2`).
+- **Message timestamps**: On Kafka `4.2.2`, `log.message.timestamp.after.max.ms` defaults to 1 hour. Increase it on the target instance if your producers set future timestamps.
+
+### Step 2: Provision Target Instance and Users
+
+1. Create a new `v4.4.0` KRaft `RdsKafka` instance (`4.2` or `3.8`). See [Create Instance](../functions/10-create-instance.mdx).
+2. Recreate all Kafka users and ACLs on the target instance via [User Management](../functions/20-user.mdx).
+   - Note: Each new instance has its own Cluster CA (`<target>-cluster-ca-cert`) and issues new mTLS client certificates.
+
+### Step 3: Start Data and Offset Replication
+
+Configure [Data Synchronization](../functions/100-data-sync/10-setup.mdx) (`RdsMirrorMaker2`) on the target instance pointing at the `2.x` source cluster:
+
+- Keep `replication.policy.class: org.apache.kafka.connect.mirror.IdentityReplicationPolicy` so topic names remain identical.
+- Enable `sync.group.offsets.enabled: "true"` so consumer group offsets are periodically translated onto the target cluster.
+- Monitor MirrorMaker 2 lag (`kafka_consumer_fetch_manager_records_lag`) until replication catches up to real time.
+
+### Step 4: Cut Over Applications
+
+1. **Stop producers** writing to the legacy `2.x` cluster.
+2. **Wait for MirrorMaker 2** replication lag to reach `0` and wait one full `sync.group.offsets.interval.seconds` cycle (default 60s) so final consumer offsets commit to the target cluster.
+3. **Update client configurations** with the new target `bootstrap.servers`, `<target>-cluster-ca-cert` trust material, and target user credentials. See [Client Configuration Reference](./40-config.mdx).
+4. **Start consumers, then producers** on the new `v4.4.0` instance.
+   - Because offset sync is periodic and asynchronous, consumers may re-process a small tail of recent messages; verify application idempotency.
+5. Once traffic is verified on the new cluster, delete the `RdsMirrorMaker2` resource and decommission the legacy `2.x` cluster.

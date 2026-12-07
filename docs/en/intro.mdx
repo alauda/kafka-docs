@@ -1,56 +1,43 @@
 ---
 weight: 10
-sourceSHA: a1e21bc307c8e21b4cefbae8a4b60252c3265215bf597065d14171c57cef8d92
 i18n:
   title:
     zh: 介绍
+title: Introduction
 ---
 
 # Introduction
 
 ## Apache Kafka Introduction
 
-**[Apache Kafka®](https://kafka.apache.org/)** is a distributed stream processing platform known for its high throughput, low latency, scalability, and fault tolerance. As a distributed message queue, Kafka efficiently transports and stores large volumes of data between different systems. It supports various data formats and can handle real-time data streams, widely used in log collection, event-driven architectures, real-time analytics, data integration, and many other fields. Kafka employs a distributed architecture with core components including Producers, Consumers, Topics, and Brokers, and ensures data reliability and high availability through partitioning and replication mechanisms.
+**[Apache Kafka®](https://kafka.apache.org/)** is a distributed event streaming platform built for high throughput, low latency, durability, and horizontal scalability. Producers publish records into partitioned topics stored across Broker nodes, and Consumer Groups read records independently at their own pace while Kafka maintains data durability through multi-replica replication.
 
-In terms of deployment modes, it supports:
-
-- **KRaft mode**: The next-generation mode that removes ZooKeeper dependency by using Kafka's own Raft consensus protocol for metadata management.
+Starting with Kafka 4.x, Apache Kafka runs exclusively in **KRaft mode**, replacing the legacy external ZooKeeper ensemble with Kafka's native Raft consensus protocol for cluster metadata management.
 
 ## Alauda Data Services Streaming E1 Introduction
 
-**Alauda Data Services Streaming E1** is a deeply optimized solution developed based on Kubernetes (K8s), providing convenience for the full lifecycle management of Apache Kafka instances in Kubernetes clusters through controller (Operator). It extends the Kubernetes API to provide users with a declarative configuration approach, automating the operation and maintenance of Kafka clusters, allowing users to deploy, manage, and maintain Kafka clusters easily in a cloud-native manner, thereby meeting the stringent demands for stability, scalability, and efficiency in production environments.
+**Alauda Data Services Streaming E1** is a Kubernetes-native managed Apache Kafka solution built on the Strimzi Cluster Operator (rebased to Strimzi `0.51.0` in `v4.4.0`) and a dedicated Kafka manager and aggregated API server (`kafka-apiserver`). It extends Kubernetes with the `middleware.alauda.io/v1` custom resources (`RdsKafka`, `RdsTopic`, `RdsKafkaUser`, and `RdsMirrorMaker2`) so teams can provision, secure, monitor, scale, and upgrade Kafka clusters declaratively via CLI or through the ACP Web Console.
 
-### Key Features
+### Supported Versions and Capabilities (v4.4.0)
 
-1. **KRaft Mode Support**
-   The next-generation mode that eliminates ZooKeeper dependency, using Kafka's built-in Raft protocol for metadata management. Provides:
-   - Simplified architecture with fewer components to manage
-   - Improved scalability for large clusters
-   - Faster controller failover
-   - Support for both combined and dedicated controller roles
+| Capability | v4.4.0 Details |
+| :--- | :--- |
+| **Kafka Runtimes** | **`4.2.2`** (default) and **`3.8.1-alauda.12`** (optional — built from Apache Kafka `3.8.1` with 13 security patches covering 14 CVEs and 13 KRaft stability backports; `Kafka.spec.kafka.version` and `ImageVersion` retain `3.8.1`, and `RdsKafka.spec.version` uses `"3.8"`). Both run in **KRaft mode** only. |
+| **Deployment Topologies** | Dedicated Controller + Broker NodePools (recommended for production), Combined (Shared) Controller + Broker NodePool, and Single-Node (development/testing). |
+| **Security and Access Control** | TLS transport encryption (PEM and PKCS12), SCRAM-SHA-512 and mutual TLS authentication, simple ACL authorization, and hardened non-root container security contexts. |
+| **Network Exposure** | In-cluster ClusterIP (`plain` :9092, `tls` :9093) and out-of-cluster `external` (:9094) via NodePort (with optional pinned ports and `advertisedHost`/`alternativeNames`) or LoadBalancer; IPv4 and IPv6 support. |
+| **Topic and Consumer Operations** | Declarative `RdsTopic` lifecycle, topic import/synchronization, partition expansion, replica reassignment, and Consumer Group offset/lag inspection via `kafka-apiserver`. |
+| **Cross-Cluster Replication** | MirrorMaker 2 (`RdsMirrorMaker2`) for replicating topics and consumer group offsets between Kafka clusters. |
+| **Observability** | Built-in JMX Exporter, upgraded Kafka Exporter (with KIP-848 consumer protocol support), Prometheus `ServiceMonitor`, and pre-built Grafana dashboards for Broker overview and KRaft controller quorum. |
+| **Lifecycle Policy** | Starting with `v4.4.0`, each minor release receives **1 year of Active (Full) Support** followed by **1 year of Maintenance Support**. See [Lifecycle Policy](./lifecycle_policy.mdx). |
 
-2. **Access Control and Security**
-   - Supports TLS encryption to ensure data security during transmission, preventing data theft or tampering.
-   - Provides a comprehensive user authentication and authorization mechanism to strictly control access to the Kafka cluster for different users or applications, ensuring secure access to sensitive data.
+### Documentation Structure
 
-3. **Networking and Access Methods**
-   - Supports various Kubernetes service types, such as NodePort and LoadBalancer, allowing users to expose Kafka services to external applications based on their network architecture and application needs. Additionally, users can flexibly specify NodePort ports to meet specific network configuration requirements.
-   - Fully compatible with both IPv4 and IPv6 network environments, adapting to different network scenarios, and ensuring stable operation in environments primarily using traditional IPv4 networks and those transitioning to IPv6 architectures.
-
-4. **Elastic Scaling**
-   - Supports online horizontal scaling, dynamically adding Kafka Broker nodes without service interruption to meet the changing workload demands. For example, nodes can be added during peak periods to enhance cluster processing capacity.
-   - Supports vertical resource adjustments, flexibly modifying CPU, memory, and other resource configurations of Kafka Broker nodes based on actual load conditions to optimize resource utilization.
-
-5. **Upgrade and High Availability**
-   - Provides a smooth version upgrade mechanism, ensuring uninterrupted service and no data loss during Kafka version upgrades through strategies like gradually replacing nodes, maintaining business continuity.
-   - Utilizes a multi-replica mechanism to replicate data across multiple nodes, allowing automatic failover to other replicas when a node fails, ensuring high availability in production environments.
-
-6. **Custom Scheduling Policies**
-   - Supports Kubernetes' NodeSelector, Toleration, and Affinity scheduling policies, allowing users to flexibly control the scheduling logic of Kafka pods based on node labels, node characteristics, and workload needs, thus deploying Kafka instances on the most suitable nodes to maximize cluster resources utilization.
-
-7. **Automated Operation and Maintenance Capabilities**
-   - **Rolling Scaling**: During scaling operations, a rolling method is used to gradually adjust the number of Kafka Broker nodes while automatically handling data redistribution and load balancing to ensure normal cluster operation and data consistency throughout the process.
-   - **Zero-Downtime Upgrades**: When upgrading Kafka versions or changing configurations, individual nodes are updated sequentially, synchronizing data and verifying the operating status of new nodes to maintain service continuity and avoid impacting applications.
+- **Overview, [Architecture](./architecture.mdx), [Install](./installation.mdx), [Upgrade](./upgrade.mdx), and [Lifecycle Policy](./lifecycle_policy.mdx)**: Product concepts, deployment topology selection, installation, operator upgrades, and support lifecycle.
+- **[Guides](./functions/index.mdx)**: Day-to-day product operations aligned across both **CLI** and **Web Console**.
+- **[How To](./how_to/index.mdx)**: End-to-end engineering workflows beyond single console actions (client integration, TLS hostname verification, broker scaling and rebalancing, instance upgrades, KRaft migration, and certificate lifecycle).
+- **[Troubleshooting](./trouble_shooting/index.mdx)**: Symptom-driven diagnosis and recovery procedures for production incidents.
+- **[API Reference](./apis/index.mdx)**: Complete OpenAPI schemas for `RdsKafka`, `RdsTopic`, `RdsKafkaUser`, and `RdsMirrorMaker2`.
 
 ## Trademarks
 
@@ -63,4 +50,3 @@ Alauda is an independent vendor. This product is not affiliated with, endorsed b
 Apache Kafka project: [https://kafka.apache.org/](https://kafka.apache.org/) · The Apache Software Foundation: [https://www.apache.org/](https://www.apache.org/)
 
 Report bugs and security issues: [https://cloud.alauda.io/errata](https://cloud.alauda.io/errata)
-
