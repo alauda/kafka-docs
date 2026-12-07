@@ -4,189 +4,116 @@ weight: 50
 
 # Migrate from ZooKeeper to KRaft Mode
 
-Starting from Apache Kafka 4.0, ZooKeeper mode is removed. Future releases of **Alauda Streaming Service for Kafka** will also discontinue ZooKeeper support and in-place ZooKeeper-to-KRaft migration. Migrate existing Kafka 3.8 instances from ZooKeeper mode to KRaft mode before upgrading to newer product versions.
+Apache Kafka 4.0 removes ZooKeeper mode, and future releases of Alauda Streaming Service for Kafka will drop ZooKeeper support and in-place migration. Migrate existing Kafka 3.8 instances to KRaft mode before upgrading to newer versions.
 
-This guide explains what the in-place migration performs, how many times Pods restart, how long traffic is interrupted, which connection addresses and resources change, how applications and firewalls must be prepared, and how to execute and verify the migration.
+:::warning
 
-:::warning Key Impacts to Plan For Before Starting
-
-- **Full-Cluster Outage During Initial Cutover**: In Stage 1 of the migration, all broker Pods stop simultaneously so the Operator can rebind existing broker PersistentVolumes (PVs) in place to the new broker layout. For a typical 3-broker cluster with local storage, expect approximately **1 minute of complete write and consume unavailability**.
-- **Existing Default Clients Must Restart or Enable Re-Bootstrap**: Even if applications connect through `<name>-kafka-bootstrap` or `<name>-kafka-external-bootstrap`, Stage 1 renames all internal broker Pod DNS addresses (`<name>-kafka-<i>` to `<name>-broker-<id>-<i>`) and reallocates unpinned per-broker NodePorts at the same time. Running Kafka clients using the default `metadata.recovery.strategy=none` (default in Kafka clients ≤ 3.8) **will not re-query `bootstrap.servers` and will time out indefinitely** unless you either pre-configure `metadata.recovery.strategy=rebootstrap` (Kafka clients ≥ 3.8) or restart the applications after Stage 1.
-- **Irreversible Operation**: Once triggered, the migration runs automatically to completion and **cannot be rolled back to ZooKeeper mode**.
-- **Temporary Additional Cluster Capacity**: During Stage 2, the new KRaft controller Pods run **concurrently** with the existing ZooKeeper Pods until final cleanup. Your cluster must have enough spare CPU, memory, storage, and schedulable worker nodes to host both sets of Pods at the same time.
+- Migration cannot be rolled back to ZooKeeper mode once started.
+- Stage 1 stops all broker Pods at the same time for about 1 minute to rebind existing volumes in place.
+- Long-lived clients using the default `metadata.recovery.strategy=none` will not reconnect on their own after Stage 1. Configure `rebootstrap` beforehand (Kafka clients 3.8+) or restart those applications after Stage 1.
 
 :::
 
-## How the Migration Works \{#how-migration-works}
+## Migration Overview \{#migration-overview}
 
-Updating `RdsKafka.spec.mode` from `Zookeeper` to `KRaft` triggers an automated **two-stage migration** managed by the Operator:
+Setting `RdsKafka.spec.mode` to `KRaft` runs an automated two-stage migration:
 
-### Stage 1: Broker Cutover and In-Place Volume Rebinding
+1. **Stage 1 (`PreNodePool` -> `NodePoolMigrating` -> `NodePoolMigrated`)**: The Operator stops all `<name>-kafka-<i>` broker Pods together, temporarily changes broker PersistentVolume (PV) reclaim policies to `Retain`, and rebinds the existing PVs in place to new `data-<name>-broker-<id>-<i>` claims without copying data. It then starts the new `<name>-broker-<id>-<i>` Pods and per-broker Services, and restarts the Entity Operator once.
+2. **Stage 2 (`KRaftMigrating` -> `KRaft`)**: The Operator creates dedicated KRaft controller Pods (`<name>-controller-<id>-<nodeId>`) using the replicas, resources, and storage settings from `spec.zookeeper`. It migrates cluster metadata from ZooKeeper to KRaft across three sequential rolling restarts of the brokers and one rolling restart of the controllers, removes ZooKeeper, populates `RdsKafka.spec.controller`, deletes old unbound broker PVCs, and restores broker PV reclaim policies to `Delete`.
 
-1. **`PreNodePool`**:
-   - Stops all existing broker Pods (`<name>-kafka-<i>`) simultaneously (full service interruption begins).
-   - Temporarily sets each broker PV's reclaim policy to `Retain` and updates its `claimRef` from `data-<name>-kafka-<i>` to `data-<name>-broker-<id>-<i>` (where `<id>` is an auto-generated 6-character pool identifier). **Existing broker data is reused in place with no disk data copying.**
-2. **`NodePoolMigrating` → `NodePoolMigrated`**:
-   - Creates new broker PersistentVolumeClaims (`data-<name>-broker-<id>-<i>`) bound to the existing PVs, replaces per-broker Services (`<name>-kafka-<i>` → `<name>-broker-<id>-<i>`), and starts the new broker Pods (`<name>-broker-<id>-<i>`, preserving broker IDs `0..N-1`).
-   - Restarts the Entity Operator Pod once and waits until all broker Pods are Ready.
+### Pod Restarts
 
-### Stage 2: KRaft Metadata Migration and ZooKeeper Removal
+| Component | Pod Creations / Restarts | Notes |
+| :--- | :--- | :--- |
+| Kafka brokers | 1 full stop and recreate (Stage 1) + 3 rolling restarts (Stage 2) | Pod names change from `<name>-kafka-<i>` to `<name>-broker-<id>-<i>`. |
+| KRaft controllers | 1 initial creation + 1 rolling restart (Stage 2) | Provisioned with new PVCs alongside ZooKeeper until Stage 2 finishes. |
+| Entity Operator | 1 restart (end of Stage 1) | Brief pause in `RdsTopic` and `RdsKafkaUser` reconciliation. |
+| Kafka Exporter | 0 restarts | Brief metric gap while brokers are down in Stage 1. |
+| ZooKeeper | 0 restarts, then deleted at end of Stage 2 | Old PVCs remain unless `spec.zookeeper.storage.deleteClaim` is `true`. |
 
-1. **Controller Quorum Deployment (`KRaftMigrating`)**:
-   - Deploys dedicated KRaft controller Pods (`<name>-controller-<id>-<nodeId>`) using the replica count, CPU/memory resources, storage settings, JVM options, and scheduling configuration cloned from `spec.zookeeper`.
-   - Provisions new PVCs (`data-<name>-controller-<id>-<nodeId>`) for the controllers.
-2. **Metadata Migration and Broker Rolling Restarts (`KRaftMigrating`)**:
-   - Performs **three sequential rolling restarts** of the broker Pods and **one sequential rolling restart** of the controller Pods to copy all metadata (topics, partitions, configurations, ACLs, SCRAM users, and quotas) from ZooKeeper to KRaft, transition brokers off ZooKeeper, and finalize KRaft mode automatically.
-3. **ZooKeeper Cleanup and Finalization (`KRaft`)**:
-   - Terminates and removes ZooKeeper Pods, client/internal ZooKeeper Services, and ZooKeeper certificates.
-   - Populates `RdsKafka.spec.controller` automatically, deletes the old unbound broker PVCs (`data-<name>-kafka-<i>`), restores the broker PV reclaim policy to `Delete`, and transitions `RdsKafka.status.phase` to `Active` and `RdsKafka.status.migration` to `KRaft`.
+### Estimated Duration and Interruption
 
-### Migration Phase Overview
+For healthy instances on local storage with low-to-moderate topic counts:
 
-| Stage | `RdsKafka.status.phase` | `RdsKafka.status.migration` | What Happens | Workload Traffic Impact |
-| :--- | :--- | :--- | :--- | :--- |
-| Before migration | `Active` | _(empty)_ | Normal ZooKeeper operation | Normal |
-| Stage 1a | `Migrating` | `PreNodePool` | All broker Pods stop; broker PVs are retained and rebound in place | **Full write and consume outage** |
-| Stage 1b | `Migrating` | `NodePoolMigrating` → `NodePoolMigrated` | New broker Pods (`<name>-broker-<id>-<i>`) and per-broker Services start; Entity Operator restarts once | Outage ends once brokers and consumer coordinators recover; **default clients without `rebootstrap` remain disconnected until restarted** |
-| Stage 2 | `Migrating` | `KRaftMigrating` | KRaft controllers start; metadata copies from ZooKeeper to KRaft; brokers roll 3 times and controllers roll 1 time; ZooKeeper is removed | Brief leader-election latency spikes for topics with replication factor ≥ 3; write outages during each broker restart for topics with replication factor = 1 or `min.insync.replicas` = replication factor |
-| Completed | `Active` | `KRaft` | `spec.controller` populated; old broker PVCs removed; broker PV reclaim policy restored | Normal |
-
-## Restart Counts, Duration, and Traffic Interruption \{#downtime-and-duration}
-
-### Component Restart Summary
-
-| Component | Total Pod Lifecycles | Breakdown | Notes |
-| :--- | :---: | :--- | :--- |
-| **Kafka Brokers** | **4 per broker** | 1 simultaneous stop & recreate (Stage 1) + **3 sequential rolling restarts** (Stage 2) | Pod names change from `<name>-kafka-<i>` to `<name>-broker-<id>-<i>`. |
-| **KRaft Controllers** | **2 per controller** | 1 initial creation + **1 sequential rolling restart** (Stage 2) | New Pods named `<name>-controller-<id>-<nodeId>` with dedicated PVCs. |
-| **Entity Operator** | **2** (1 restart) | 1 restart at the end of Stage 1 | Brief pause in `RdsTopic` and `RdsKafkaUser` reconciliation. |
-| **ZooKeeper** | **1** (removed) | 0 restarts; terminated and deleted at the end of Stage 2 | ZooKeeper PVCs remain unless `spec.zookeeper.storage.deleteClaim` is `true`. |
-| **Kafka Exporter** | **1** (0 restarts) | Runs continuously | Brief metric collection gap during the Stage 1 broker outage. |
-
-### Reference Duration and Interruption Estimates
-
-The following reference figures apply to healthy instances running on local storage with low-to-moderate topic counts:
-
-| Cluster Topology | Typical Total Duration | Stage 1 Outage (All Brokers Stopped) | Stage 2 Duration (KRaft Migration & Rolls) | Write Interruption (`rebootstrap` enabled, 5–10 s trigger) | Consume Interruption (`rebootstrap` enabled, active group) | Default Client (`metadata.recovery.strategy=none`) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| **1 Broker + 1 ZooKeeper** | **~5 min** | ~50–60 s | ~3.5–4 min | Stage 1 (~1 min) plus ~30–40 s during each of the 3 Stage 2 broker restarts | Same as writes plus rebalance overhead | Disconnects at Stage 1 and requires an application restart |
-| **3 Brokers + 3 ZooKeepers** (RF ≥ 3, `min.insync.replicas=2`) | **~9–11 min** | **~55–60 s** | **~8–9.5 min** | **Stage 1: ~50–60 s**<br />**Stage 2: 0 failed writes** (brief ~0.5–1.5 s leader-election spikes) | **Stage 1: ~60 s** (~5–10 s longer than writes due to group rebalance)<br />**Stage 2: 0 stalls, 0 rebalances, 0 message loss** | **Disconnects indefinitely** at Stage 1 until the application restarts |
-
-:::info Why Consume Interruption Is Slightly Longer Than Write Interruption
-
-Once brokers finish starting at the end of Stage 1, producers can resume writing as soon as topic partition leaders are elected. Active consumer groups require a few additional seconds for the `__consumer_offsets` coordinator partitions to become available and complete a consumer group rebalance.
-
-:::
-
-### Factors That Increase Migration Duration and Interruption Time
-
-Plan a wider maintenance window when your cluster exceeds the small-cluster baseline above:
-
-- **Broker and Controller Count**: Stage 2 performs **3 sequential rolling restarts across all brokers** plus **1 sequential rolling restart across all controllers**. Total Stage 2 duration scales roughly linearly with broker count (for example, a 6-broker cluster takes roughly twice as long in Stage 2 as a 3-broker cluster). Stage 1 stops and recreates all brokers in parallel, so its duration is bounded by the slowest individual broker.
-- **Topic, Partition, and Metadata Scale**:
-  - **Stage 1 interruption**: Grows with the number of partition replicas per broker, because each broker must flush active logs during shutdown and load all partition logs, index files, and `__consumer_offsets` before becoming Ready.
-  - **Stage 2 duration**: Grows with the total number of topics, partitions, ACLs, and users migrated from ZooKeeper to KRaft, as well as the time needed to transfer partition leadership and restore full In-Sync Replicas (ISR) during each of the 3 broker rolling restarts.
-  - **Stage 2 write/consume availability**: Topics configured with `replication.factor >= 3` and `min.insync.replicas <= replication.factor - 1` tolerate Stage 2 rolling restarts without write errors. **Topics with `replication.factor = 1` or `min.insync.replicas == replication.factor` will experience write blocking during every Stage 2 broker restart (3 additional interruptions).**
-- **Stored Data Volume (GB / TB)**:
-  - **No data copy occurs in Stage 1**: Broker PVs are rebound in place, so stored historical data volume does **not** trigger disk-to-disk copying.
-  - **Indirect effects**: A large number of log segments per broker adds modest startup index-validation overhead, and heavy live write traffic during Stage 2 lengthens ISR catch-up time after each broker restarts.
-- **Storage Backend**: Network-attached block storage (such as Ceph RBD or cloud block volumes) adds volume detach/attach time on every Pod recreation in Stage 1 and Stage 2 compared with local storage.
-
-## Access Method, Service, Certificate, and Storage Changes \{#access-and-resource-changes}
-
-| Resource / Component | Before Migration (ZooKeeper) | After Migration (KRaft) | Impact |
+| Topology | Total Duration | Stage 1 Outage | Stage 2 Impact |
 | :--- | :--- | :--- | :--- |
-| **Internal Bootstrap Service** (`plain:9092`, `tls:9093`) | `<name>-kafka-bootstrap` (ClusterIP) | `<name>-kafka-bootstrap` (same ClusterIP & ports) | **Unchanged** for new connections. Existing long-lived clients still require `rebootstrap` or a restart. |
-| **Internal Per-Broker Pod DNS** | `<name>-kafka-<i>.<name>-kafka-brokers.<ns>.svc` | `<name>-broker-<id>-<i>.<name>-kafka-brokers.<ns>.svc` | **Changed.** Clients receive the new broker DNS names in cluster metadata. |
-| **External Bootstrap Service** (`NodePort` / `LoadBalancer`) | `<name>-kafka-external-bootstrap` | `<name>-kafka-external-bootstrap` (same ClusterIP, same NodePort / LB IP) | **Unchanged** for initial bootstrap connections. |
-| **External Per-Broker Services (`NodePort`, unpinned)** | `<name>-kafka-<i>` (auto-assigned NodePort) | `<name>-broker-<id>-<i>` (**new ClusterIP & new NodePorts**) | **Changed.** Clients discover the new ports automatically after reconnecting, but **firewalls allowing only the previous per-broker NodePorts will block traffic**. |
-| **External Per-Broker Services (`NodePort`, pinned)** | `<name>-kafka-<i>` (`overrides.brokers[].nodePort` & `advertisedHost`) | `<name>-broker-<id>-<i>` (**same pinned NodePorts & `advertisedHost`**) | Service name and ClusterIP change, but **pinned NodePorts and custom `advertisedHost` settings are preserved**. |
-| **External Per-Broker Services (`LoadBalancer`)** | `<name>-kafka-<i>` (per-broker LB IP) | `<name>-broker-<id>-<i>` (**new per-broker LB IPs**) | **Changed.** Update external firewall allowlists and DNS records targeting per-broker IPs. |
-| **Cluster CA & Client CA Certificates** | `<name>-cluster-ca-cert`, `<name>-clients-ca-cert` | Identical Secrets and CA certificates | **Unchanged.** No client truststore updates are required. |
-| **Broker TLS Server Certificates** | Issued under Cluster CA with `<name>-kafka-<i>` SANs | Re-issued under the same Cluster CA with `<name>-broker-<id>-<i>` SANs (preserving bootstrap and custom `advertisedHost` SANs) | **Transparent** for clients validating against the Cluster CA and bootstrap/advertised hostnames. |
-| **Broker PVs & PVCs** | `data-<name>-kafka-<i>` → existing PVs (`Delete`) | `data-<name>-broker-<id>-<i>` → **same PVs** (reclaim policy restored to `Delete` after completion); old `Lost` PVCs auto-deleted | Existing data is reused in place with zero data copy. |
-| **Controller PVs & PVCs** | _(none)_ | New PVCs `data-<name>-controller-<id>-<nodeId>` (cloned from `spec.zookeeper.storage`) | Additional storage required while ZooKeeper and KRaft controllers coexist. |
-| **ZooKeeper Services, Secrets & PVCs** | `<name>-zookeeper-client`, `<name>-zookeeper-nodes`, `<name>-zookeeper-metrics`, Secret `<name>-zookeeper-nodes`, PVCs `data-<name>-zookeeper-<i>` | Client/node Services and ZooKeeper Secret are removed; metrics Service remains; **ZooKeeper PVCs are deleted automatically only when `spec.zookeeper.storage.deleteClaim: true`** | Manually delete unused `data-<name>-zookeeper-<i>` PVCs after migration if `deleteClaim` was `false`. |
-| **Cluster ID, Topics, Data, Offsets, Users & ACLs** | Stored in broker PVs + ZooKeeper | Stored in broker PVs + KRaft metadata (same `clusterId`) | **Fully preserved.** |
+| 1 broker, 1 ZooKeeper | ~5 min | ~50–60 s | ~30–40 s interruption during each of the 3 broker restarts |
+| 3 brokers, 3 ZooKeepers (RF >= 3, `min.insync.replicas` = 2) | ~9–11 min | Writes: ~50–60 s; active consumers: ~60 s (with `rebootstrap` enabled) | No write or consume failures; brief ~1 s leader-election spikes |
 
-## Application and Network Preparation Checklist \{#application-changes}
+Active consumer groups take a few seconds longer than producers to resume after Stage 1 because `__consumer_offsets` leaders must load and finish a group rebalance. Clients running with default `metadata.recovery.strategy=none` stay disconnected after Stage 1 until restarted.
 
-### Required Actions
+Allow a longer maintenance window when any of the following apply:
 
-1. **Plan Client Reconnection (Critical)**:
-   Because Stage 1 replaces all broker Pod DNS names (`<name>-kafka-<i>` → `<name>-broker-<id>-<i>`) simultaneously, choose one of the following options for every connected producer and consumer application:
-   - **Option A — Enable Automatic Re-Bootstrap (Apache Kafka Java Client ≥ 3.8.0)**:
-     Before starting the migration, add the following client properties:
-     ```properties
-     metadata.recovery.strategy=rebootstrap
-     # Lower from the 300000 ms (5-minute) default so clients recover promptly after Stage 1.
-     metadata.recovery.rebootstrap.trigger.ms=10000
-     ```
-     With these settings, clients automatically re-query `bootstrap.servers` as soon as the new broker Pods become Ready, keeping interruption limited to the Stage 1 window.
-   - **Option B — Restart Client Applications (Kafka Clients < 3.8.0 or Clients Without Re-Bootstrap Support)**:
-     Schedule a **rolling restart of all producer and consumer applications** after Stage 1 completes (`RdsKafka.status.migration` passes `NodePoolMigrated`) or at the end of the migration window—even if their `bootstrap.servers` already points to `<name>-kafka-bootstrap` or `<name>-kafka-external-bootstrap`.
+- **More brokers**: Stage 2 rolls every broker three times one by one, so Stage 2 duration grows roughly linearly with broker count.
+- **More partitions or strict replication**: High partition counts per broker lengthen Stage 1 shutdown/startup and Stage 2 leader transfers. Topics with `replication.factor = 1` or `min.insync.replicas` equal to `replication.factor` block writes during every Stage 2 broker restart.
+- **Heavy live traffic or many log segments**: Historical data on disk is not copied in Stage 1 because PVs are reused in place, but many log segments slow broker startup slightly and high write throughput during Stage 2 slows replica catch-up between rolling restarts.
+- **Network block storage**: Volume detach and attach on network-backed CSI storage adds time to Stage 1 and every Stage 2 Pod restart compared with local storage.
 
-2. **Remove Hardcoded Per-Broker Addresses**:
-   If any application connects directly to per-broker Pod DNS names (`<name>-kafka-<i>.<name>-kafka-brokers.<ns>.svc`) or per-broker ClusterIPs/NodePorts, switch `bootstrap.servers` to the bootstrap address (`<name>-kafka-bootstrap.<namespace>.svc:<port>` for internal access, or `<node-ip>:<external-bootstrap-nodeport>` for external access) before migrating.
+## Connection and Resource Changes \{#connection-changes}
 
-3. **Prepare External Firewalls for NodePort or LoadBalancer Access**:
-   - **Recommended for firewalled NodePort clusters**: Before starting the migration (while still in ZooKeeper mode), pin the bootstrap and per-broker ports in `RdsKafka.spec.kafka.listeners.external.overrides`:
-     ```yaml
-     spec:
-       kafka:
-         listeners:
-           external:
-             type: nodeport
-             tls: true
-             overrides:
-               bootstrap:
-                 nodePort: 32190
-               brokers:
-                 - broker: 0
-                   nodePort: 32191
-                 - broker: 1
-                   nodePort: 32192
-                 - broker: 2
-                   nodePort: 32193
-     ```
-     Pinned NodePorts and any configured `advertisedHost`/`advertisedPort` values are preserved unchanged across the migration.
-   - **If per-broker NodePorts are not pinned**: Either open the Kubernetes NodePort range (`30000–32767`) between external clients and cluster nodes during migration, or update firewall allowlists immediately after Stage 1 creates the new `<name>-broker-<id>-<i>` Services.
-   - **For `LoadBalancer` access**: Prepare to update firewall allowlists and DNS entries with the new per-broker LoadBalancer IPs allocated during Stage 1.
+| Resource | Behavior During Migration | Required Action |
+| :--- | :--- | :--- |
+| Internal bootstrap (`<name>-kafka-bootstrap`) | Service name, ClusterIP, and ports (`9092`/`9093`) do not change. | Restart existing clients after Stage 1 unless `rebootstrap` is enabled. |
+| Internal per-broker DNS | Changes from `<name>-kafka-<i>.<name>-kafka-brokers.<ns>.svc` to `<name>-broker-<id>-<i>.<name>-kafka-brokers.<ns>.svc`. | Replace any hardcoded per-broker addresses with the bootstrap Service. |
+| External bootstrap (`<name>-kafka-external-bootstrap`) | Service name, ClusterIP, NodePort, and LoadBalancer IP do not change. | None for bootstrap address. |
+| External per-broker `NodePort` (unpinned) | Replaced by `<name>-broker-<id>-<i>` with new random NodePorts. | Update firewall allowlists, or pin ports before migrating. |
+| External per-broker `NodePort` (pinned) | Service name and ClusterIP change, but `overrides.brokers[].nodePort` and `advertisedHost` are preserved. | None. |
+| External per-broker `LoadBalancer` | Replaced by `<name>-broker-<id>-<i>` with new LoadBalancer IPs. | Update external firewall allowlists and per-broker DNS records. |
+| TLS certificates | Cluster CA and Client CA (`<name>-cluster-ca-cert`, `<name>-clients-ca-cert`) do not change. Broker server certificates are re-issued under the same CA with updated SANs. | None. |
+| Data, offsets, users, ACLs, and `clusterId` | Preserved across migration. | None. |
+| ZooKeeper resources | ZooKeeper Pods, client/node Services, and Secrets are deleted. `data-<name>-zookeeper-*` PVCs remain when `spec.zookeeper.storage.deleteClaim` is `false`. | Remove legacy `--zookeeper` / `:2181` scripts; delete leftover ZooKeeper PVCs after verification. |
 
-4. **Check Topic Replication and Producer Timeouts**:
-   - Ensure critical topics use `replication.factor >= 3` and `min.insync.replicas <= replication.factor - 1` (for example, RF=3 and `min.insync.replicas=2`) so Stage 2 rolling restarts do not block writes.
-   - Ensure producers configure reasonable `delivery.timeout.ms`, `request.timeout.ms`, and retry settings to absorb brief (~1–2 s) partition leader elections during Stage 2.
+## Before You Migrate \{#before-you-migrate}
 
-5. **Retire Direct ZooKeeper Connections**:
-   Update or decommission any scripts, exporters, or tools that connect directly to `<name>-zookeeper-client:2181` or use legacy `--zookeeper` options.
+### Cluster Readiness
 
-### What Does NOT Need to Change
+- Confirm the instance runs Kafka **3.8.x** (`spec.version: "3.8"`). Older 3.x instances must be upgraded to 3.8 first; Kafka 2.x does not support in-place migration.
+- Confirm `RdsKafka.status.phase` is `Active` with zero offline or under-replicated partitions.
+- Verify the cluster has enough spare CPU, memory, and storage to run ZooKeeper and the new KRaft controllers at the same time (controller sizing is copied from `spec.zookeeper`), and at least as many schedulable worker nodes as `spec.zookeeper.replicas` to satisfy default controller pod anti-affinity.
+- Reserve a maintenance window of at least 15–30 minutes for a 3-broker cluster (longer for larger clusters) and back up the `RdsKafka` manifest.
 
-- `bootstrap.servers` when already using `<name>-kafka-bootstrap` or `<name>-kafka-external-bootstrap` (with pinned per-broker NodePorts or open NodePort firewall rules).
-- Client TLS truststores (the Cluster CA in `<name>-cluster-ca-cert` remains identical).
-- `RdsKafkaUser` SCRAM-SHA-512 passwords, TLS client certificates, and ACL rules.
-- Topic names, partition counts, stored messages, and committed consumer group offsets.
+### Client and Firewall Preparation
 
-## Prerequisites \{#prerequisites}
+- **Client reconnection**: On Apache Kafka Java clients 3.8 or later, add the following properties before starting migration so clients re-query `bootstrap.servers` automatically once the new brokers start:
 
-Before starting the migration, confirm all of the following:
+  ```properties
+  metadata.recovery.strategy=rebootstrap
+  # Lower from the 300000 ms (5 min) default so clients recover promptly after Stage 1.
+  metadata.recovery.rebootstrap.trigger.ms=10000
+  ```
 
-- **Kafka Version**: The instance must run **Kafka 3.8.x** (`spec.version: "3.8"`). Upgrade older Kafka 3.x instances to 3.8 first; Kafka 2.x instances do not support in-place KRaft migration.
-- **Healthy Instance**:
-  - `RdsKafka.status.phase` is `Active`.
-  - There are zero offline partitions and zero under-replicated partitions.
-- **Compute, Storage, and Node Headroom**:
-  - Sufficient free CPU, memory, and StorageClass capacity to run **both** existing ZooKeeper Pods and new KRaft Controller Pods simultaneously (controller resources and storage are cloned from `spec.zookeeper`).
-  - At least as many schedulable worker nodes as `spec.zookeeper.replicas` (for example, ≥ 3 worker nodes for a 3-replica ensemble), because the Operator applies default pod anti-affinity across nodes for the controller Pods.
-- **Maintenance Window & Backup**:
-  - Schedule a maintenance window of at least **15–30 minutes** for a typical 3-broker cluster (longer for clusters with more brokers, thousands of partitions, or network-attached storage).
-  - Back up the `RdsKafka` manifest and record current Services, NodePorts, PVCs, and `status.clusterId`.
+  For older clients or non-Java clients without re-bootstrap support, plan a rolling restart of all connected applications after Stage 1 finishes or at the end of the maintenance window.
 
-## Migration Procedure \{#migration-procedure}
+- **NodePort firewalls**: If external clients connect through a firewall, pin bootstrap and per-broker NodePorts on `RdsKafka` before migrating so ports stay fixed:
+
+  ```yaml
+  spec:
+    kafka:
+      listeners:
+        external:
+          type: nodeport
+          tls: true
+          overrides:
+            bootstrap:
+              nodePort: 32190
+            brokers:
+              - broker: 0
+                nodePort: 32191
+              - broker: 1
+                nodePort: 32192
+              - broker: 2
+                nodePort: 32193
+  ```
+
+  If you do not pin per-broker NodePorts, either allow the Kubernetes NodePort range (`30000–32767`) during migration or update firewall rules right after Stage 1 creates `<name>-broker-<id>-<i>`.
+
+- **Topic replication and timeouts**: Check that critical topics have `replication.factor >= 3` and `min.insync.replicas <= replication.factor - 1`, and that producer retry/delivery timeouts can absorb brief leader elections during Stage 2.
+
+## Procedure \{#procedure}
 
 <Tabs>
   <Tab label="CLI">
-1. **Verify cluster health and save a pre-migration baseline**:
+1. Save a backup and verify cluster health:
 
    ```bash
    NS=<namespace>
@@ -197,7 +124,7 @@ Before starting the migration, confirm all of the following:
    kubectl -n "$NS" get pods,svc,pvc -l "strimzi.io/cluster=$NAME"
    ```
 
-   Confirm `phase=Active` and `version=3.8`, and verify there are no under-replicated partitions:
+   Check that there are no under-replicated partitions:
 
    ```bash
    kubectl -n "$NS" exec "${NAME}-kafka-0" -- \
@@ -205,17 +132,15 @@ Before starting the migration, confirm all of the following:
      --describe --under-replicated-partitions
    ```
 
-   *(If the internal listener requires authentication, pass `--command-config` with an admin client properties file or run the command from an authorized client Pod.)*
+   If the internal listener requires authentication, pass `--command-config` with an admin client properties file or run the check from an authorized client Pod.
 
-2. **Trigger the migration**:
+2. Start the migration:
 
    ```bash
    kubectl patch rdskafka "$NAME" -n "$NS" --type=merge -p '{"spec":{"mode":"KRaft"}}'
    ```
 
-3. **Monitor migration progress**:
-
-   Watch the `RdsKafka` status and Pods as the migration progresses through Stage 1 and Stage 2:
+3. Monitor migration status and Pods until `PHASE` returns to `Active` and `MIGRATION` reaches `KRaft`:
 
    ```bash
    watch -n 5 "
@@ -225,39 +150,30 @@ Before starting the migration, confirm all of the following:
    "
    ```
 
-   Expected progression:
-   - **Stage 1**: `PHASE` changes to `Migrating`; `MIGRATION` progresses through `PreNodePool` → `NodePoolMigrating` → `NodePoolMigrated`. Legacy `<name>-kafka-<i>` Pods terminate and new `<name>-broker-<id>-<i>` Pods start.
-   - **Stage 2**: `MIGRATION` moves to `KRaftMigrating`. New `<name>-controller-<id>-<nodeId>` Pods start; brokers roll 3 times and controllers roll 1 time; ZooKeeper Pods are terminated and removed.
-   - **Completion**: `PHASE` returns to `Active` and `MIGRATION` becomes `KRaft`.
+   `MIGRATION` progresses through `PreNodePool` -> `NodePoolMigrating` -> `NodePoolMigrated` -> `KRaftMigrating` -> `KRaft`.
 
-4. **Update firewall rules (if needed) and restart non-`rebootstrap` applications**:
-
-   List the updated Services and NodePorts:
+4. Check the updated Services and reconnect applications:
 
    ```bash
    kubectl -n "$NS" get svc -l "strimzi.io/cluster=$NAME"
    ```
 
-   - If external per-broker NodePorts or LoadBalancer IPs changed, update external firewall allowlists accordingly.
-   - For applications not configured with `metadata.recovery.strategy=rebootstrap`, perform a rolling restart so they bootstrap against the new broker addresses.
+   Update external firewall rules if unpinned per-broker NodePorts or LoadBalancer IPs changed, and perform a rolling restart of any client applications not using `rebootstrap`.
   </Tab>
 </Tabs>
 
-## Post-Migration Verification and Cleanup \{#post-migration-verification}
+## Verification and Cleanup \{#verification-and-cleanup}
 
-1. **Verify `RdsKafka` status and Pod topology**:
+1. Verify `RdsKafka` status and Pod layout:
 
    ```bash
    kubectl -n "$NS" get rdskafka "$NAME" -o jsonpath='mode={.spec.mode} phase={.status.phase} migration={.status.migration} clusterId={.status.clusterId}{"\n"}'
    kubectl -n "$NS" get pods -l "strimzi.io/cluster=$NAME"
    ```
 
-   Confirm:
-   - `mode=KRaft`, `phase=Active`, `migration=KRaft`, and `clusterId` matches your pre-migration baseline.
-   - All `<name>-broker-<id>-<i>` and `<name>-controller-<id>-<nodeId>` Pods are `Running` and `Ready`, and no `<name>-zookeeper-*` Pods remain.
-   - `RdsKafka.spec.controller` has been populated automatically.
+   Confirm `mode=KRaft`, `phase=Active`, `migration=KRaft`, `clusterId` matches your backup, `spec.controller` is populated, all `<name>-broker-<id>-<i>` and `<name>-controller-<id>-<nodeId>` Pods are `Running`, and no `<name>-zookeeper-*` Pods remain.
 
-2. **Verify KRaft controller quorum status**:
+2. Check KRaft quorum status:
 
    ```bash
    BROKER_POD=$(kubectl -n "$NS" get pods -l "strimzi.io/cluster=$NAME,strimzi.io/broker-role=true" -o jsonpath='{.items[0].metadata.name}')
@@ -267,55 +183,37 @@ Before starting the migration, confirm all of the following:
      describe --status
    ```
 
-   *(If authentication/authorization is enabled, provide `--command-config` for a user with `Describe` permission on the `Cluster` resource.)*
+   If authorization is enabled, supply `--command-config` for a user with `Describe` permission on the `Cluster` resource.
 
-3. **Validate application connectivity, data integrity, consumer offsets, and ACLs**:
-   - Confirm producers and consumers are operating cleanly with no timeout or authentication errors.
-   - Verify pre-migration messages and consumer group offsets are intact (`kafka-consumer-groups.sh --describe --all-groups`).
-   - Confirm existing `RdsTopic` and `RdsKafkaUser` resources remain healthy and ACLs are enforced.
+3. Confirm producers and consumers are reading and writing normally, pre-migration messages and consumer group offsets are intact (`kafka-consumer-groups.sh --describe --all-groups`), and `RdsTopic` / `RdsKafkaUser` resources remain healthy.
 
-4. **Verify broker PV reclaim policies and clean up unused ZooKeeper PVCs**:
+4. Check broker PV reclaim policies and delete unused ZooKeeper PVCs if needed:
 
    ```bash
    kubectl -n "$NS" get pvc -l "strimzi.io/cluster=$NAME"
    kubectl get pv -o custom-columns='PV:.metadata.name,CLAIM:.spec.claimRef.name,RECLAIM:.spec.persistentVolumeReclaimPolicy,STATUS:.status.phase' | grep "$NAME"
    ```
 
-   - Verify that every broker PV (`data-<name>-broker-<id>-<i>`) has its reclaim policy restored to `Delete` (or your StorageClass default) and no old `Lost` broker PVCs (`data-<name>-kafka-<i>`) remain.
-   - If `spec.zookeeper.storage.deleteClaim` was `false` (the default), old ZooKeeper PVCs (`data-<name>-zookeeper-*`) remain `Bound` after ZooKeeper Pods are removed. Once you confirm the KRaft cluster is stable, delete those unused PVCs to reclaim storage:
+   Confirm every broker PV (`data-<name>-broker-<id>-<i>`) has returned to `Delete` (or your StorageClass default). If `spec.zookeeper.storage.deleteClaim` was `false`, old `data-<name>-zookeeper-*` PVCs remain `Bound`; delete them once you confirm the KRaft cluster is healthy:
 
-     ```bash
-     kubectl -n "$NS" delete pvc -l "strimzi.io/cluster=$NAME,strimzi.io/name=${NAME}-zookeeper"
-     ```
+   ```bash
+   kubectl -n "$NS" delete pvc -l "strimzi.io/cluster=$NAME,strimzi.io/name=${NAME}-zookeeper"
+   ```
 
 ## Troubleshooting \{#troubleshooting}
 
-### Applications Keep Timing Out After Migration Even Though the Instance Is `Active`
+### Existing Clients Keep Timing Out After Migration
 
-- **Symptom**: `RdsKafka` reports `Active` and new test clients succeed against `<name>-kafka-bootstrap`, but existing application Pods continuously log `TimeoutException` errors.
-- **Cause**: Existing clients cached the previous `<name>-kafka-<i>` DNS names or old per-broker NodePorts and are running with `metadata.recovery.strategy=none` (the default in Kafka clients ≤ 3.8).
-- **Resolution**: Perform a rolling restart of the affected applications. For Kafka ≥ 3.8 clients, configure `metadata.recovery.strategy=rebootstrap` and `metadata.recovery.rebootstrap.trigger.ms=10000` to allow automatic recovery in future migrations.
+When `RdsKafka` is `Active` and new CLI tests succeed against `<name>-kafka-bootstrap`, but existing applications keep logging `TimeoutException`, those clients are still trying to reach the removed `<name>-kafka-<i>` DNS names or old per-broker NodePorts under `metadata.recovery.strategy=none`. Restart the affected application Pods. For Kafka 3.8+ clients, enable `metadata.recovery.strategy=rebootstrap` and set `metadata.recovery.rebootstrap.trigger.ms=10000` so clients recover on their own in future migrations.
 
-### External NodePort Clients Connect to Bootstrap but Fail to Produce or Consume
+### External NodePort Clients Connect to Bootstrap but Fail to Read or Write
 
-- **Symptom**: Clients reach `<node-ip>:<external-bootstrap-nodeport>` initially, then produce or consume requests time out.
-- **Cause**: Per-broker NodePorts were not pinned in `spec.kafka.listeners.external.overrides.brokers`, so Stage 1 allocated new NodePorts on `<name>-broker-<id>-<i>` that are blocked by external firewalls.
-- **Resolution**: Run `kubectl -n <namespace> get svc -l strimzi.io/cluster=<name>` to inspect the new per-broker NodePorts and update firewall allowlists (or pin desired ports under `spec.kafka.listeners.external.overrides.brokers`).
+If initial metadata lookup works against `<node-ip>:<external-bootstrap-nodeport>` but subsequent produce or consume calls time out, external firewalls are likely blocking the newly allocated per-broker NodePorts on `<name>-broker-<id>-<i>`. Run `kubectl -n <namespace> get svc -l strimzi.io/cluster=<name>` to get the new ports and update firewall rules, or pin desired ports in `spec.kafka.listeners.external.overrides.brokers`.
 
-### Migration Stalls in `KRaftMigrating` With Controller Pods `Pending`
+### Controller Pods Stay `Pending` During `KRaftMigrating`
 
-- **Symptom**: `RdsKafka.status.migration` remains `KRaftMigrating` and `<name>-controller-<id>-<nodeId>` Pods stay `Pending`.
-- **Cause**: Insufficient CPU/memory capacity, PVC provisioning failure, or fewer schedulable worker nodes than `spec.zookeeper.replicas` (unable to satisfy default pod anti-affinity across nodes).
-- **Resolution**: Run `kubectl -n <namespace> describe pod <controller-pod>` to inspect scheduling or volume events and resolve the resource or storage constraint.
+Check `kubectl -n <namespace> describe pod <controller-pod>`. The usual causes are insufficient CPU or memory while ZooKeeper and KRaft controllers run together, PVC provisioning errors, or fewer schedulable worker nodes than `spec.zookeeper.replicas` (violating default controller pod anti-affinity).
 
 ### Migration Stalls in `PreNodePool` or `NodePoolMigrating`
 
-- **Symptom**: `RdsKafka.status.migration` stays in `PreNodePool` or `NodePoolMigrating` for an extended period.
-- **Cause**: An old `<name>-kafka-<i>` Pod is stuck `Terminating` (typically due to storage volume detach delays), or a broker PV could not bind to its new `data-<name>-broker-<id>-<i>` PVC.
-- **Resolution**: Inspect Pod, PVC, and PV events in the instance namespace (`kubectl -n <namespace> get events --sort-by=.lastTimestamp`) and verify storage health before contacting platform support if the stall persists.
-
-### Old ZooKeeper PVCs Still Consume Disk Space After Migration
-
-- **Symptom**: `data-<name>-zookeeper-*` PVCs remain `Bound` after the instance returns to `Active` in KRaft mode.
-- **Cause**: `spec.zookeeper.storage.deleteClaim` defaulted to `false`, so ZooKeeper PVCs were retained when ZooKeeper Pods were removed.
-- **Resolution**: Confirm `RdsKafka.status.migration` is `KRaft`, then delete the unused ZooKeeper PVCs manually as described in [Post-Migration Verification and Cleanup](#post-migration-verification).
+Check `kubectl -n <namespace> get pods,pvc -l strimzi.io/cluster=<name>` and `kubectl -n <namespace> get events --sort-by=.lastTimestamp`. This is usually caused by an old `<name>-kafka-<i>` Pod stuck `Terminating` while detaching a volume, or a broker PV failing to bind to `data-<name>-broker-<id>-<i>`.
