@@ -9,10 +9,10 @@ title: Consumer Group Management
 
 # Consumer Group Management
 
-Inspect active consumer groups, assigned topics, committed offsets, log end offsets, and per-partition lag through `kafka-apiserver` (`kafka.middleware.alauda.io/v1alpha1`), Kafka CLI tools, or the Web Console.
+Inspect consumer groups, assigned topics, committed offsets, log end offsets, and per-partition lag through `kafka-apiserver` (`kafka.middleware.alauda.io/v1alpha1`), Kafka CLI tools, or the Web Console.
 
-<Directive type="note" title="Active vs. Inactive Consumer Groups">
-The Web Console and `kafka-apiserver` list consumer groups that currently have active members (excluding internal Strimzi and Kafka Connect groups). To inspect `Empty` groups with retained offsets or to reset consumer group offsets, use `kafka-consumer-groups.sh`.
+<Directive type="note" title="Which Consumer Groups Are Listed">
+`kafka-apiserver` lists every consumer group except groups whose names start with `__strimzi` and Kafka Connect (and MirrorMaker 2) groups. That includes `Empty` groups, which have no running consumers but keep their committed offsets, and whose lag keeps growing. The Web Console lists only groups with active members, and for each group only the topics its members are assigned. To reset consumer group offsets, use `kafka-consumer-groups.sh`.
 </Directive>
 
 ## View Consumer Groups and Lag
@@ -22,7 +22,7 @@ The Web Console and `kafka-apiserver` list consumer groups that currently have a
     **Option A — Query via `kafka-apiserver` (no client credentials needed; uses your Kubernetes RBAC `get` permission on `RdsKafka`):**
 
     ```bash
-    # List active consumer groups
+    # List consumer groups with their state and member count (Empty groups included)
     kubectl get --raw "/apis/kafka.middleware.alauda.io/v1alpha1/namespaces/<namespace>/rdskafkas/<instance>/consumergroups"
 
     # View members and per-topic total lag for a specific group
@@ -32,7 +32,9 @@ The Web Console and `kafka-apiserver` list consumer groups that currently have a
     kubectl get --raw "/apis/kafka.middleware.alauda.io/v1alpha1/namespaces/<namespace>/rdskafkas/<instance>/consumergroups/<group-id>/topics/<topic-name>"
     ```
 
-    **Option B — Query with `kafka-consumer-groups.sh` (shows both active and `Empty` groups):**
+    A group's `state` is `Stable`, `Empty`, `PreparingRebalance`, `CompletingRebalance`, `Dead`, or `Unknown`. A group lists every topic it has committed offsets for or is assigned. In the per-partition view, `committedOffset` and `lag` are absent for a partition the group has never committed an offset for, and `member` is absent for a partition no consumer is assigned. URL-encode group and topic names that contain special characters.
+
+    **Option B — Query with `kafka-consumer-groups.sh` (requires client credentials):**
 
     Prepare `client.properties` per [Client Configuration Reference](../how_to/40-config.mdx), then run:
 
@@ -56,7 +58,7 @@ The Web Console and `kafka-apiserver` list consumer groups that currently have a
   </Tab>
   <Tab label="Web Console">
     1. Navigate to **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name***.
-    2. Open the **Consumer Group** tab to list active consumer groups and filter by name.
+    2. Open the **Consumer Group** tab to list the consumer groups that have active members and filter by name.
     3. Click a ***Consumer Group Name*** to view its **Access Topic**, **Partitions Covered**, and **Total Lag**.
     4. Click a ***Topic Name*** to inspect per-partition **Log Size** (log end offset), **Consumer Offsets** (committed offset), **Lag**, and **Consumer Instance Owner**.
   </Tab>
@@ -81,7 +83,7 @@ kafka-consumer-groups.sh --bootstrap-server <bootstrap-address> \
 ```
 
 <Directive type="warning" title="Required ACLs for Offset Inspection and Reset">
-When simple authorization is enabled, inspecting a consumer group requires `Describe` on the group, and resetting offsets requires `Read` on the group and `Describe` on the topic. See [User Management](./20-user.mdx).
+When simple authorization is enabled, inspecting a consumer group requires `Describe` on the group and on the topics it uses. Resetting offsets with `--execute` commits new offsets, which requires `Read` on the group and `Read` on the topic; `--dry-run` needs only `Describe`. See [User Management](./20-user.mdx).
 </Directive>
 
 ## Related Guides

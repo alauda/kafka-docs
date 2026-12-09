@@ -7,7 +7,7 @@ weight: 20
 Please configure the Kafka users as needed.
 
 <Directive type="tip" title="Prerequisites">
-  A Kafka instance has been created and is running
+  A Kafka instance is running (`Active`) with an authenticated listener and authorization enabled (`spec.kafka.authorization.type: simple`). Without authorization, **Create User** is disabled in the Web Console, and a user with permissions fails with `Simple authorization ACL rules are configured but not supported in the Kafka cluster configuration.`
 </Directive>
 
 ## Procedure
@@ -24,22 +24,12 @@ Please configure the Kafka users as needed.
 
     5. Configure the parameters according to the following instructions:
 
-           <table border="">
-             <tr>
-               <th style={{width: '100px'}}>Parameter</th>
-               <th>Description</th>
-             </tr>
-
-             <tr>
-               <td><b>Authentication Method</b></td>
-               <td>Must be consistent with the authentication method of the Kafka instance. If the instance has multiple authentication methods, one can be selected as needed.</td>
-             </tr>
-
-             <tr>
-               <td><b>Permissions</b></td>
-               <td>Defines the user's access permissions to topics, consumers, transactions, and other resources.</td>
-             </tr>
-           </table>
+    | Parameter | Description |
+    | :--- | :--- |
+    | **Name** | A Kubernetes resource name of up to 32 characters. The generated `KafkaUser` and its credentials Secret take this name. |
+    | **Authentication Method** | **SCRAM-SHA-512** or **TLS**; it must match the authentication method of the listener the client uses. **TLS** can be selected only when the `tls` listener, or a TLS-enabled `external` listener, uses TLS client authentication. |
+    | **Password Type** / **Password** | SCRAM-SHA-512 only. **Custom** takes the password you enter; **Random** generates one. The Web Console stores it in a Secret named `<user>-password`. |
+    | **Privileges** | One row per resource: **Host IP** (`*` for any host), **Resource Type** (**Topic**, **Cluster**, **Group**, or **Transaction ID**), the resource name, matched exactly (**Resources**) or as a prefix (**Resource Name Prefix**), up to 63 characters, with `*` matching all resources, and one or more **Actions**. Topic names accept letters, numbers, `-`, `_`, and `.`; group and transaction ID names accept only lowercase letters, numbers, and `-`, so use YAML for other names. **Cluster** always uses the name `kafka-cluster`. |
 
     6. Click on **Create**.
   </Tab>
@@ -133,7 +123,11 @@ Please configure the Kafka users as needed.
 | `resource.type` | `topic`, `group`, `cluster`, `transactionalId` |
 | `resource.patternType` | `literal` (exact name), `prefix` (name prefix) |
 | `operation` | `Read`, `Write`, `Create`, `Delete`, `Alter`, `Describe`, `ClusterAction`, `AlterConfigs`, `DescribeConfigs`, `IdempotentWrite`, `All` |
-| `host` | A client host pattern, or `*` for any host |
+| `host` | A client IP address, or `*` for any host |
+
+Every entry needs `host`, one `operation`, and `resource.type`, `resource.name`, and
+`resource.patternType`; list one entry per operation. For `cluster`, set `name: kafka-cluster`.
+Every entry is an allow rule: the API has no deny rules.
 
 ### What a producer and a consumer actually need
 
@@ -183,7 +177,9 @@ though the connection succeeds. See
 </Directive>
 
 <Directive type="info" title="Notes">
-  - User passwords and client certificates are stored in a Kubernetes Secret with the same name as the `RdsKafkaUser` resource.
-  - Rotate SCRAM-SHA-512 passwords regularly. When using `v4.4.0` (Strimzi `0.51.0`), `RdsKafkaUser` keeps the singular `operation` field in its public API; `kafka-manager` automatically translates it to Strimzi's plural `operations` array on the underlying `KafkaUser`.
+  - User passwords and client certificates are stored in a Kubernetes Secret with the same name as the `RdsKafkaUser` resource. The user's principal is `User:<user>` for SCRAM-SHA-512 and `User:CN=<user>` for TLS, as shown in `status.username`; a TLS user name can be at most 64 characters.
+  - Without `spec.authentication.password`, the User Operator generates the SCRAM-SHA-512 password. To choose it, reference a Secret: `password: {valueFrom: {secretKeyRef: {name: <secret>, key: password}}}`. `kafka-manager` makes the user the owner of a referenced Secret that has no owner yet, so deleting the user also deletes that Secret.
+  - Rotate SCRAM-SHA-512 passwords regularly. To change a password, update the referenced Secret and set the `changePasswordTimestamp` annotation on the `RdsKafkaUser` to a new value, such as the current time; the Web Console does both when you update the password. Removing the `password` reference keeps the current password.
+  - Change permissions by editing `spec.authorization.acls` of the `RdsKafkaUser`: `kafka-manager` replaces the whole permission list of the generated `KafkaUser`, so removed entries are revoked and direct edits to the `KafkaUser` are overwritten. When using `v4.4.0` (Strimzi `0.51.0`), `RdsKafkaUser` keeps the singular `operation` field in its public API; `kafka-manager` automatically translates it to Strimzi's plural `operations` array on the underlying `KafkaUser`.
   - To delete a user via CLI, run `kubectl -n <namespace> delete rdskafkauser <user>`.
 </Directive>

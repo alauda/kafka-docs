@@ -13,11 +13,13 @@ title: Using Kafka Connect
 
 <Directive type="note" title="CLI-Managed Resource">
 `KafkaConnect` and `KafkaConnector` (`kafka.strimzi.io/v1beta2`) are deployed and managed via `kubectl` directly through the Strimzi Cluster Operator alongside your `RdsKafka` instances. For cross-cluster Kafka-to-Kafka replication managed in the Web Console, use [Data Synchronization](../functions/100-data-sync/10-setup.mdx) (`RdsMirrorMaker2`).
+
+The examples use `v1beta2`, which this release still stores but marks as deprecated, so `kubectl` prints a deprecation warning. The `v1` API is also served; in `v1`, `KafkaConnect` requires `replicas` and moves the worker group and storage topics out of `spec.config` into the required fields `groupId`, `configStorageTopic`, `offsetStorageTopic`, and `statusStorageTopic`.
 </Directive>
 
 ## Prerequisites
 
-1. **Operator and Kafka instance ready**: `strimzi-kafka-operator` (`v4.4.0`) is installed and watching the target namespace, and your target `RdsKafka` instance (`<instance>`) is `Active`.
+1. **Operator and Kafka instance ready**: `strimzi-kafka-operator` (`v4.4.0`) is installed and watching the target namespace, and your target `RdsKafka` instance (`<instance>`) is `Active`. Kafka Connect runs only on Kafka `4.2.2`, the one Connect image the operator offers, so set `spec.version: 4.2.2` even when the instance runs Kafka `3.8`.
 2. **Connector plugin ready**: The required connector plugin JARs are packaged into a custom Connect image (recommended for air-gap environments) or available through an internal registry/artifact server for Strimzi builds.
 3. **Network connectivity**: Worker Pods can reach `<instance>-kafka-bootstrap` and the external source/sink systems.
 4. **Authentication and ACLs prepared**: When the target `RdsKafka` instance enables TLS and SCRAM-SHA-512 with simple authorization, create a dedicated `RdsKafkaUser` with least-privilege ACLs before deploying `KafkaConnect`.
@@ -46,22 +48,32 @@ spec:
           name: my-connect-cluster-
           patternType: prefix
         operation: All
+        host: "*"
       # Connect worker group coordination
       - resource:
           type: group
           name: my-connect-cluster
           patternType: literal
         operation: Read
+        host: "*"
+      # Consumer groups of sink connectors (named connect-<connector-name> by default)
+      - resource:
+          type: group
+          name: connect-
+          patternType: prefix
+        operation: Read
+        host: "*"
       # Application topics read or written by connectors
       - resource:
           type: topic
           name: orders-
           patternType: prefix
         operation: All
+        host: "*"
 EOF
 ```
 
-Wait for the `my-connect-user` Secret to be generated in `<namespace>`.
+Every ACL entry needs `resource` (with `type`, `name`, and `patternType`), `operation`, and `host`; `"*"` allows any client host. Wait for the `my-connect-user` Secret to be generated in `<namespace>`.
 
 ## Step 2: Deliver Connector Plugins \{#add-connector-plugins}
 
@@ -70,12 +82,17 @@ The default product Kafka Connect image (`4.2.2`) ships only MirrorMaker 2 conne
 | Method | Best For | Notes |
 | :--- | :--- | :--- |
 | **Prebuilt custom image (`spec.image`)** | **Air-gap / regulated ACP environments (recommended)** | Build and scan an immutable image in your CI pipeline extending the product Kafka `4.2.2` image, push it to your internal Harbor registry, and reference it in `spec.image`. |
-| **In-cluster Strimzi build (`spec.build`)** | Clusters with reachable internal artifact server + container registry | Strimzi launches a Kaniko/Buildah build Pod that downloads plugin artifacts, builds a new Connect image, and pushes it to `spec.build.output.image`. |
+| **In-cluster Strimzi build (`spec.build`)** | Clusters with reachable internal artifact server + container registry | Strimzi launches a Kaniko build Pod that downloads plugin artifacts, builds a new Connect image, and pushes it to `spec.build.output.image`. Requires a mirrored Kaniko executor image (see Option B). |
 | **OCI image volumes (`spec.plugins`)** | Experimental / validated clusters only | Do **not** assume OCI plugin volumes expose connector classes by default—always confirm the class appears in `/connector-plugins` before relying on this method. |
 
 ### Option A: Prebuilt Custom Image (Recommended for Air-Gap ACP)
 
-Create a `Dockerfile` extending your cluster's mirrored Kafka `4.2.2` image (inspect the exact image coordinate from `kubectl -n kafka-system get deploy strimzi-cluster-operator -o yaml | grep STRIMZI_KAFKA_CONNECT_IMAGES`):
+Create a `Dockerfile` extending your cluster's mirrored Kafka `4.2.2` image. Find the exact image coordinate on the line after the variable name (`4.2.2=<image>`):
+
+```bash
+kubectl -n kafka-system get deploy strimzi-cluster-operator -o yaml | grep -A2 STRIMZI_KAFKA_CONNECT_IMAGES
+```
+
 
 ```dockerfile
 FROM <internal-registry>/middleware/kafka/kafka:4.2.2
@@ -89,7 +106,9 @@ Build and push the image to your internal registry, then reference it in `KafkaC
 
 ### Option B: In-Cluster Strimzi Build (`spec.build`)
 
-When your cluster can reach an internal Maven/HTTP artifact repository and push to an internal container registry, configure `spec.build` on `KafkaConnect`:
+When your cluster can reach an internal Maven/HTTP artifact repository and push to an internal container registry, configure `spec.build` on `KafkaConnect`.
+
+The build Pod runs the Kaniko executor image, which defaults to `gcr.io/kaniko-project/executor:latest` because the product does not set `STRIMZI_DEFAULT_KANIKO_EXECUTOR_IMAGE`. In an air-gapped cluster, mirror a Kaniko executor image to your internal registry and set `STRIMZI_DEFAULT_KANIKO_EXECUTOR_IMAGE` on the `strimzi-cluster-operator` container in the operator's ClusterServiceVersion; an operator upgrade replaces the ClusterServiceVersion, so set it again after upgrading.
 
 ```yaml
 spec:
@@ -314,10 +333,10 @@ Altering or resetting connector offsets can cause records to be reprocessed or s
 
 | Capability | `KafkaConnect` Spec Configuration |
 | :--- | :--- |
-| **Prometheus Metrics** | Configure `spec.metricsConfig` (`type: jmxPrometheusExporter`) referencing a ConfigMap with JMX rules. Strimzi runs the Prometheus JMX Exporter **in-process** as a Java agent inside the Connect container on port `9404` (no sidecar container). Create a `ServiceMonitor` or `PodMonitor` to scrape port `9404`. |
+| **Prometheus Metrics** | Configure `spec.metricsConfig` (`type: jmxPrometheusExporter`) referencing a ConfigMap with JMX rules. Strimzi runs the Prometheus JMX Exporter **in-process** as a Java agent inside the Connect container on port `9404` (port name `tcp-prometheus`, no sidecar container). The product's `kafka-service-monitor` scrapes only `Kafka` and `KafkaMirrorMaker2` metrics, so create a `PodMonitor` that selects `strimzi.io/kind: KafkaConnect` Pods and scrapes port `tcp-prometheus`, path `/metrics`. Give it the label `prometheus: kube-prometheus`, which the product's own `ServiceMonitor` and alert rules carry, and check the platform Prometheus selectors if the target does not appear. |
 | **Logging (`log4j2`)** | Set `spec.logging.type: inline` (with `rootLogger.level: INFO` and targeted `logger.<key>.name` / `logger.<key>.level` entries) or `type: external` referencing a `log4j2.properties` ConfigMap. |
 | **Distributed Tracing** | Set `spec.tracing.type: opentelemetry` and pass `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_SERVICE_NAME` in `spec.template.connectContainer.env`. |
-| **Rack Awareness** | Set `spec.rack.topologyKey: topology.kubernetes.io/zone` so Connect workers consume from local-zone broker replicas. |
+| **Rack Awareness** | Not applicable: `RdsKafka` does not configure broker racks, so `spec.rack` on `KafkaConnect` has no local-zone replicas to fetch from. Leave it unset. |
 | **JVM & Probes** | Set `spec.jvmOptions` (`-Xms`, `-Xmx`, leaving headroom for off-heap/native memory) and increase `livenessProbe` / `readinessProbe` `initialDelaySeconds` if large plugin bundles slow worker startup. |
 
 ## Troubleshooting
@@ -328,5 +347,5 @@ Altering or resetting connector offsets can cause records to be reprocessed or s
 | `KafkaConnector` fails with class not found | Run `curl /connector-plugins` against `<connect>-connect-api:8083`. Confirm the plugin JARs were baked into `/opt/kafka/plugins/` and worker Pods rolled onto the updated image. |
 | `KafkaConnector` is ignored by Operator | Confirm `strimzi.io/use-connector-resources: "true"` is set on `KafkaConnect` and `metadata.labels.strimzi.io/cluster` on `KafkaConnector` matches the `KafkaConnect` name. |
 | Tasks repeatedly fail | Inspect `kubectl describe kafkaconnector <name>` and worker logs for external DB/API errors, schema mismatches, or missing topic ACLs; enable `spec.autoRestart.enabled: true`. |
-| `spec.build` fails | Check build Pod logs (`kubectl get pods -l strimzi.io/cluster=<connect>`), internal registry `pushSecret`, artifact URL reachability, and image pull credentials. |
-| Metrics missing on `:9404` | Confirm `spec.metricsConfig` ConfigMap key exists, inspect worker logs for JMX agent errors, and verify your Prometheus `ServiceMonitor` / `PodMonitor` selector matches the Connect Pods. |
+| `spec.build` fails | Check build Pod logs (`kubectl get pods -l strimzi.io/cluster=<connect>`), internal registry `pushSecret`, artifact URL reachability, and image pull credentials. A build Pod stuck in `ImagePullBackOff` cannot pull the Kaniko executor image; see Option B. |
+| Metrics missing on `:9404` | Confirm `spec.metricsConfig` ConfigMap key exists, inspect worker logs for JMX agent errors, and verify that your own `PodMonitor` selector matches the Connect Pods (`kafka-service-monitor` does not cover Kafka Connect). |

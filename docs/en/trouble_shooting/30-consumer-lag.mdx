@@ -13,7 +13,13 @@ Use this guide when `kafka_consumergroup_lag` climbs continuously, consumer thro
 
 ## Step 1: Measure Lag Distribution and Group State
 
-Inspect the affected consumer group via `kafka-consumer-groups.sh` (or the Web Console **Consumer Group** tab — see [Consumer Group Management](../functions/35-consumer-group.mdx)):
+Inspect the affected consumer group via `kafka-consumer-groups.sh` (or the Web Console **Consumer Group** tab — see [Consumer Group Management](../functions/35-consumer-group.mdx)). Without client credentials, `kafka-apiserver` returns the group's `state`, its members, and its lag per topic, also for `Empty` groups, which the Web Console does not list:
+
+```bash
+kubectl get --raw "/apis/kafka.middleware.alauda.io/v1alpha1/namespaces/<namespace>/rdskafkas/<instance>/consumergroups/<group-id>"
+```
+
+With client credentials:
 
 ```bash
 # Check group state, member count, and protocol

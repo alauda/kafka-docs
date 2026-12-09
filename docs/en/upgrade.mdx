@@ -40,16 +40,16 @@ Review these architectural and compatibility changes before upgrading to `v4.4.0
 
    | Source Operator | Source Kafka Runtime | Behavior After Upgrading to `v4.4.0` |
    | :--- | :--- | :--- |
-   | `v4.3.x` | `4.2.0` (KRaft) | Advances patch within the `4.2` line to `4.2.2`: during the Operator upgrade under the Automatic upgrade policy, or when you upgrade the instance under the Manual upgrade policy. |
-   | `v4.2.x` | `4.1.1` / `4.1.2` (KRaft) | `v4.4.0` does not ship `4.1.x` images; instances transition to `4.2.2` under your instance upgrade policy. Plan this binary transition before upgrading. |
-   | `v4.1.x` | `3.8.1` (KRaft) | Can remain on the `3.8` line (refreshed to `3.8.1-alauda.12` under the same policy rule as `v4.3.x`; `Kafka.spec.kafka.version` remains `3.8.1`) or upgrade later to `4.2.2`. Instances still on `3.8.0` or ZooKeeper must complete preparation on `v4.1.x` first. |
+   | `v4.3.x` | `4.2.0` (KRaft) | Advances patch within the `4.2` line to `4.2.2`: during the Operator upgrade under the Automatic upgrade policy, or under the Manual upgrade policy when you upgrade the instance or edit its spec. |
+   | `v4.2.x` | `4.1.1` / `4.1.2` (KRaft) | `v4.4.0` does not ship `4.1.x` images; instances move directly to `4.2.2` under your instance upgrade policy. Plan this binary transition before upgrading. |
+   | `v4.1.x` | `3.8.1` (KRaft) | Can remain on the `3.8` line (refreshed to `3.8.1-alauda.12` under the same policy rule as `v4.3.x`; `Kafka.spec.kafka.version` remains `3.8.1`) or upgrade later to `4.2.2`. Instances still on `3.8.0` move to `3.8.1` under the same rule and need no preparation. Instances still in ZooKeeper mode must complete the KRaft migration on `v4.1.x` first. |
 
 4. **Strimzi `0.51.0` `KafkaUser` ACL compatibility**:
    - **`RdsKafkaUser` resources require no manual edit**: the public `RdsKafkaUser` API keeps scalar `operation`, and `kafka-manager` automatically translates it to Strimzi `0.51.0`'s plural `operations` array during normal reconciliation.
    - **Standalone community `KafkaUser` resources** (created directly via `kafka.strimzi.io`, not through `RdsKafkaUser`) **must** be updated from `acls[].operation` to `acls[].operations` before upgrading to `v4.4.0`.
 5. **Pod restarts during the Operator upgrade depend on each instance's minor version upgrade policy**:
    - Upgrading the Operator replaces its own pod, including the `kafka-manager` container (from `rds-operator` to `kafka-operator`).
-   - **Manual upgrade policy** (`spec.upgradeOption.autoUpgrade: false`): no broker, controller, Entity Operator, or Kafka Exporter pod restarts. The instance keeps its current Kafka runtime and stays managed by the new Operator until you upgrade it; see [Upgrade a Kafka Instance](./how_to/30-upgrade.mdx). That upgrade rolls the pods once.
+   - **Manual upgrade policy** (`spec.upgradeOption.autoUpgrade: false`): no broker, controller, Entity Operator, or Kafka Exporter pod restarts. The instance keeps its current Kafka runtime and stays managed by the new Operator until you upgrade it; see [Upgrade a Kafka Instance](./how_to/30-upgrade.mdx). That upgrade rolls the pods once. Any edit to the instance's `spec` (for example, scaling, or changing parameters or access settings) also starts this upgrade, so make such changes only in a maintenance window.
    - **Automatic upgrade policy** (`spec.upgradeOption.autoUpgrade` omitted or `true`): broker and controller pods roll sequentially to pick up the new runtime images (`4.2.2` or `3.8.1-alauda.12`), and the Entity Operator and Kafka Exporter pods are replaced. Plan the Operator upgrade in a maintenance window.
    - **Kafka Connect and MirrorMaker 2** (`RdsMirrorMaker2`) pods restart during the Operator upgrade under either policy: the new Operator recreates them from its own templates. Plan for this restart in the same maintenance window.
 
@@ -74,12 +74,12 @@ Complete all checks before approving the Operator upgrade:
 5. **Ensure sufficient cluster resources and RDS Framework version**:
    Confirm worker nodes have spare CPU/memory for rolling restarts, and upgrade **Alauda Container Platform Data Services RDS Framework** to `v4.2.2+` (`v4.4.0` recommended) if the Web Console is installed.
 6. **Optional — Run the read-only preflight checker**:
-   The `v4.4.0` `kafka-operator` image ships `/kafka-preflight` to audit package identity, CRD storage versions, binary/metadata compatibility, and finalized KRaft features before cutover:
+   The `v4.4.0` `kafka-operator` image ships `/kafka-preflight` to audit package identity, CRD storage versions, binary/metadata compatibility, and finalized KRaft features before cutover. It reads the finalized features from the brokers, so run it where it can reach them: from a Pod in the cluster with `--in-cluster`, or with an explicit kubeconfig and context:
    ```bash
    /kafka-preflight --kubeconfig <kubeconfig> --context <context> \
      --namespace <instance-namespace> --operator-namespace kafka-system
    ```
-   Review the status (`READY`, `PREPARATION_REQUIRED`, or `BLOCKED`) and resolve any `BLOCKED` items before proceeding.
+   Review the status (`READY`, `PREPARATION_REQUIRED`, or `BLOCKED`) and resolve any `PREPARATION_REQUIRED` or `BLOCKED` items before proceeding. An `RdsKafka` instance on `3.8.0`, `4.1.1`, or `4.1.2` needs no preparation: the new Operator keeps its runtime under the Manual upgrade policy and moves it to `3.8.1` or `4.2.2` when it is upgraded.
 
 ## Upgrade the Operator
 
@@ -138,8 +138,9 @@ kubectl -n kafka-system get pods -l name=strimzi-cluster-operator
 # 3. Confirm kafka-apiserver APIService is Available
 kubectl get apiservice v1alpha1.kafka.middleware.alauda.io
 
-# 4. Confirm ImageVersion lists v4.4.0 runtimes (4.2.2 and 3.8.1)
-kubectl get imageversion | grep kafka
+# 4. Confirm the current Kafka ImageVersion (kafka-artifact-v4.4.0) lists 4.2.2 and 3.8.1
+kubectl get imageversion -l middleware.instance/type=kafka,middleware.instance/current=true \
+  -o jsonpath='{.items[*].metadata.name}{"\n"}{.items[*].spec.components.kafka.versions[*].version}{"\n"}'
 
 # 5. Confirm all RdsKafka instances and underlying Kafka CRs are healthy
 kubectl get rdskafka -A

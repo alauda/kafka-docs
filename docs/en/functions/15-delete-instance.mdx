@@ -12,8 +12,9 @@ title: Delete Instance
 Deleting an `RdsKafka` instance removes the instance CR and the Strimzi-managed workloads (`Kafka`, `KafkaNodePool`, `StrimziPodSet`, Services, ConfigMaps, Secrets, Entity Operator, and Kafka Exporter).
 
 <Directive type="warning" title="Data Retention and Associated Resources">
-- **PersistentVolumeClaims (PVCs)**: By default (`deleteClaim: false`), deleting `RdsKafka` retains broker and controller PVCs so data is not lost accidentally. To release storage, either delete the PVCs explicitly via CLI or check **Delete Associated Resources** in the Web Console.
-- **Topics, Users, and Data Sync**: In the Web Console, checking **Delete Associated Resources** removes PVCs, `RdsTopic` resources, and `RdsKafkaUser` resources linked to the instance. Any associated `RdsMirrorMaker2` data synchronization should also be removed before or after deleting the target instance.
+- **PersistentVolumeClaims (PVCs)**: By default (`deleteClaim: false`, set separately for brokers in `spec.storage` and for controllers in `spec.controller.storage`), deleting `RdsKafka` retains broker and controller PVCs so data is not lost accidentally. To release storage, either delete the PVCs explicitly via CLI or check **Associated Resources to be Deleted** in the Web Console.
+- **Re-creating an instance with the same name**: When PVCs are retained, deletion leaves a ConfigMap `<instance>-restore-config` that holds the KRaft cluster ID. A new instance with the same name reattaches the retained PVCs and the original cluster ID, and its retained topics and users are adopted again. To start clean, delete the PVCs and that ConfigMap first. If the ConfigMap is removed while the PVCs remain, the new instance stays `Failed` with `restore config map <instance>-restore-config not found`.
+- **Topics, Users, and Data Sync**: `RdsTopic`, `RdsKafkaUser`, and `RdsMirrorMaker2` resources are not deleted with the instance. In the Web Console, checking **Associated Resources to be Deleted** also removes PVCs, `RdsTopic` resources, and `RdsKafkaUser` resources linked to the instance. An `RdsMirrorMaker2` created in the Web Console is owned by the instance and is deleted with it; one created with the CLI is not, so remove any `RdsMirrorMaker2` whose target is this instance before deleting it.
 - **Irreversible**: Once PVCs are deleted, all topic data and KRaft metadata stored on them are permanently lost.
 </Directive>
 
@@ -33,21 +34,25 @@ Deleting an `RdsKafka` instance removes the instance CR and the Strimzi-managed 
     # 1. Delete any MirrorMaker 2 resource bound to this instance (if configured)
     kubectl -n <namespace> delete rdsmirrormaker2 -l middleware.alauda.io/cluster=<instance>
 
-    # 2. Delete the Kafka instance
+    # 2. Delete associated RdsTopic and RdsKafkaUser CRs while the instance (and its Topic Operator)
+    #    is still running, so the underlying KafkaTopic resources can finish deleting
+    kubectl -n <namespace> delete rdstopic,rdskafkauser -l middleware.alauda.io/cluster=<instance> --wait
+
+    # 3. Delete the Kafka instance
     kubectl -n <namespace> delete rdskafka <instance>
 
-    # 3. Delete associated RdsTopic and RdsKafkaUser CRs
-    kubectl -n <namespace> delete rdstopic,rdskafkauser -l middleware.alauda.io/cluster=<instance>
-
-    # 4. Delete broker and controller PVCs
+    # 4. Delete broker and controller PVCs, and the restore ConfigMap left for a same-name re-creation
     kubectl -n <namespace> delete pvc -l strimzi.io/cluster=<instance>,strimzi.io/kind=Kafka
+    kubectl -n <namespace> delete configmap <instance>-restore-config --ignore-not-found
     ```
+
+    Deleting `RdsTopic` resources after the instance is gone can leave their `KafkaTopic` resources stuck in `Terminating`, because the Topic Operator that removes their finalizer no longer runs.
   </Tab>
   <Tab label="Web Console">
     1. In the left navigation bar, click **Alauda Data Services Streaming E1**.
     2. Select the target ***Namespace*** and click the ***Instance Name***.
     3. Click **Actions** > **Delete** in the upper right corner.
-    4. (Optional) Check **Delete Associated Resources** to delete the instance's PVCs, `RdsTopic` resources, and `RdsKafkaUser` resources simultaneously. Leave unchecked to retain persistent storage.
+    4. (Optional) Check **Associated Resources to be Deleted** to delete the instance's PVCs, `RdsTopic` resources, and `RdsKafkaUser` resources simultaneously. Leave unchecked to retain persistent storage.
     5. Enter the instance name to confirm and click **Delete**.
   </Tab>
 </Tabs>
@@ -57,7 +62,12 @@ Deleting an `RdsKafka` instance removes the instance CR and the Strimzi-managed 
 Confirm that Pods, Services, and (if requested) PVCs are removed:
 
 ```bash
-kubectl -n <namespace> get rdskafka,kafka,pods,pvc,svc -l strimzi.io/cluster=<instance>
+# Expect NotFound for both
+kubectl -n <namespace> get rdskafka <instance>
+kubectl -n <namespace> get kafka <instance>
+
+# Expect no remaining resources (PVCs remain if they were retained)
+kubectl -n <namespace> get kafkanodepool,pods,pvc,svc -l strimzi.io/cluster=<instance>
 ```
 
 If deleting the instance hangs in `Terminating`, inspect finalizers on the `RdsKafka` or child `KafkaTopic` / `RdsTopic` resources. See [Instance Not Ready](../trouble_shooting/10-instance-not-ready.mdx).

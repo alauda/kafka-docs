@@ -9,7 +9,7 @@ title: Restart Instance
 
 # Restart Instance
 
-Trigger a controlled rolling restart of an entire `RdsKafka` instance (all broker and controller Pods sequentially) or a single Kafka Pod without deleting persistent storage.
+Trigger a controlled rolling restart of an entire `RdsKafka` instance (all broker and controller Pods sequentially, plus the Entity Operator and Kafka Exporter Pods) or a single Kafka Pod without deleting persistent storage.
 
 ## Prerequisites and Impact
 
@@ -27,12 +27,17 @@ Trigger a controlled rolling restart of an entire `RdsKafka` instance (all broke
     kubectl -n <namespace> annotate rdskafka <instance> manual-rolling-update=true --overwrite
     ```
 
-    `kafka-manager` stamps a new `restartTime` label onto the underlying `Kafka` CR and every `KafkaNodePool`, transitions `RdsKafka.status.phase` to `Restarting`, rolls all Pods sequentially, and removes the `manual-rolling-update` annotation once every Pod carries the new `restartTime` label and returns to `Running`.
+    `kafka-manager` stamps a new `restartTime` label onto the underlying `Kafka` CR and every `KafkaNodePool`, transitions `RdsKafka.status.phase` to `Restarting`, rolls all Pods sequentially, and removes the `manual-rolling-update` annotation once every Pod carries the new `restartTime` label and returns to `Running`. The annotation takes effect only while the instance is `Active`; added earlier, it waits until the instance becomes `Active`. Spec changes made while the instance is `Restarting` are applied after the restart completes.
+
+    <Directive type="warning" title="Pending Minor Version Upgrade">
+    If the instance uses the **Manual** minor version upgrade policy and the Operator has been upgraded since, the annotation is ignored and nothing restarts. Upgrade the instance first ([Upgrade a Kafka Instance](../how_to/30-upgrade.mdx)) or switch its policy to **Automatic**. In the Web Console, **Restart** also applies the pending minor version upgrade.
+    </Directive>
 
     Monitor progress:
 
     ```bash
-    kubectl -n <namespace> get rdskafka <instance> -w
+    kubectl -n <namespace> get rdskafka <instance> -w \
+      -o custom-columns="NAME:.metadata.name,PHASE:.status.phase,REASON:.status.reason"
     kubectl -n <namespace> get pods -l strimzi.io/cluster=<instance> -w
     ```
   </Tab>
@@ -40,7 +45,7 @@ Trigger a controlled rolling restart of an entire `RdsKafka` instance (all broke
     1. Navigate to **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name***.
     2. Confirm the instance status is **Running**.
     3. Click **Actions** > **Restart** in the upper right corner and confirm.
-    4. Monitor the instance status as it transitions through **Restarting** back to **Running**.
+    4. Monitor the instance status: it shows the in-progress status during the restart and returns to **Running**.
   </Tab>
 </Tabs>
 
@@ -52,7 +57,7 @@ To restart only one specific Pod instead of the entire cluster, annotate that Po
 kubectl -n <namespace> annotate pod <instance>-broker-<suffix>-0 strimzi.io/manual-rolling-update=true
 ```
 
-Strimzi rolls only that Pod on the next reconciliation cycle and clears the annotation afterward.
+Strimzi rolls only that Pod on the next reconciliation cycle (within about 2 minutes) and clears the annotation afterward. The `RdsKafka` phase does not change.
 
 ## Verify Restart Completion
 

@@ -13,15 +13,22 @@ Update Node Labels (`nodeAffinity`) and Pod Tolerations (`tolerations`) on an ex
 
 ## Constraints and Behavior
 
-- **No Pod migration**: Changing scheduling rules does **not** migrate existing bound PVCs or running Pods to other nodes. The set of nodes matching the updated labels and tolerations **must remain a superset** of the nodes currently hosting the instance's Pods.
-- **Minimum node count**: Because `kafka-manager` enforces hard Pod anti-affinity (`requiredDuringSchedulingIgnoredDuringExecution`) on `kubernetes.io/hostname` across brokers (and across dedicated controllers), the number of eligible nodes must be at least `max(broker replicas, controller replicas)`.
-- **Four Pod templates stay in sync**: When updating via the Web Console, tolerations and node affinity are applied consistently across `spec.kafka`, `spec.controller`, `spec.entityOperator`, and `spec.kafkaExporter`.
+- **Pods roll, PVCs stay**: Changing `affinity` or `tolerations` rolls the Kafka Pods one by one and replaces the Entity Operator and Kafka Exporter Pods, which are scheduled under the new rules. Existing PersistentVolumeClaims are not moved. If the `StorageClass` binds volumes to nodes (for example TopoLVM, which the Web Console enforces), the updated rules **must still match every node that currently hosts a Pod**; otherwise the Pod stays `Pending`. With network-attached storage, Pods may start on other matching nodes.
+- **Minimum node count**: By default `kafka-manager` adds hard Pod anti-affinity (`requiredDuringSchedulingIgnoredDuringExecution`) on `kubernetes.io/hostname` within the brokers and within the dedicated controllers, unless you set your own `podAntiAffinity`. With dedicated controllers the number of eligible nodes must be at least `max(broker replicas, controller replicas)`; with combined controller and broker nodes it must be at least broker replicas plus controller replicas.
+- **Four Pod templates**: **Update Scheduling Configuration** in the Web Console applies tolerations and node affinity consistently across `spec.kafka`, `spec.controller`, `spec.entityOperator`, and `spec.kafkaExporter`. On the CR path each component has its own template and nothing is copied automatically.
+- **Pending upgrade**: If the instance shows the **Minor version upgrade notice**, updating the scheduling configuration in the Web Console also upgrades the instance.
 
 ## Procedure
 
 <Tabs>
   <Tab label="CLI">
     **Add or update Pod tolerations across all instance components:**
+
+    A merge patch replaces each `tolerations` list as a whole, so include the existing entries you want to keep.
+
+    <Directive type="warning" title="Keep the Entity Operator Definition">
+    Patch `spec.entityOperator` only if the instance already defines `spec.entityOperator.topicOperator` and `spec.entityOperator.userOperator` (instances created in the Web Console do). If `spec.entityOperator` is absent, `kafka-manager` deploys default Topic and User Operators; a patch that adds only a `template` replaces those defaults, and the Entity Operator is no longer deployed. Include both operators in the same patch in that case.
+    </Directive>
 
     ```bash
     kubectl -n <namespace> patch rdskafka <instance> --type=merge --patch='{
@@ -84,13 +91,15 @@ Update Node Labels (`nodeAffinity`) and Pod Tolerations (`tolerations`) on an ex
                             - middleware
     ```
 
-    Apply the matching `affinity.nodeAffinity` stanza under `spec.controller.template.pod` as well if you want controller Pods on the same node pool.
+    Apply the same `affinity.nodeAffinity` stanza under `spec.controller.template.pod`, `spec.entityOperator.template.pod`, and `spec.kafkaExporter.template.pod` to keep every Pod of the instance on the same node pool.
   </Tab>
   <Tab label="Web Console">
     1. Navigate to **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name***.
     2. Click **Actions** > **Update Scheduling Configuration** in the upper right corner.
-    3. Add, modify, or remove **Pod Toleration** rules (`Equal` or `Exists`) and verify that **Available Nodes** meets the minimum replica count and includes all nodes currently hosting the instance.
+    3. Set **Node Labels** (one value per label key), add, modify, or remove **Pod Toleration** rules (`Equal` as `key=value:effect`, `Exists` as `key:effect`), and verify that **Available Nodes** meets the minimum replica count and includes all nodes currently hosting the instance.
     4. Click **Update**.
+
+    The dialog writes node labels as single-value `In` expressions and cannot remove them: clearing **Node Labels** leaves the existing node affinity unchanged. To remove node affinity, or to use `NotIn`, several values, or other expressions, edit the CR instead.
   </Tab>
 </Tabs>
 
@@ -101,6 +110,9 @@ Confirm that updated tolerations/affinity propagated to `KafkaNodePool` and that
 ```bash
 kubectl -n <namespace> get pods -l strimzi.io/cluster=<instance> -o wide
 kubectl -n <namespace> get kafkanodepool -l strimzi.io/cluster=<instance> -o jsonpath='{range .items[*]}{.metadata.name}{": "}{.spec.template.pod.tolerations}{"\n"}{end}'
+
+# Entity Operator and Kafka Exporter templates live on the Kafka resource
+kubectl -n <namespace> get kafka <instance> -o jsonpath='{.spec.entityOperator.template.pod}{"\n"}{.spec.kafkaExporter.template.pod}{"\n"}'
 ```
 
 If any Pod stays `Pending` after a scheduling change, see [Instance Not Ready](../trouble_shooting/10-instance-not-ready.mdx#check-unschedulable-pods).

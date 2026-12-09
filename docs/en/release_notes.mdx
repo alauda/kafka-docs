@@ -31,7 +31,7 @@ The following table shows the compatibility matrix between **Alauda Data Service
 - Added support for **Apache Kafka `4.2.2`** as the default runtime for new instances and **`3.8.1-alauda.12`** as an optional KRaft runtime. `3.8.1-alauda.12` is a production distribution built from Apache Kafka `3.8.1` with **13 security patches (14 CVEs)** and **13 KRaft stability backports** (not a pre-release build).
 - To preserve Strimzi version parsing and upgrade compatibility for existing `3.8.1` clusters, Kubernetes CR fields (`Kafka.spec.kafka.version` and `ImageVersion`) keep `3.8.1` (and `RdsKafka.spec.version` uses `"3.8"`), while the running broker distribution and JARs report `3.8.1-alauda.12`.
 - Each offered minor version ships its latest verified patch release. Existing instances with an omitted `spec.version` stay on their current minor line rather than switching automatically.
-- Upgrading an instance's Kafka minor version (for example, `3.8` → `4.2`) automatically updates the cluster's KRaft `metadataVersion` to match the target release; minor version upgrades are irreversible and downgrading to an earlier minor version is rejected.
+- After an instance moves to a newer Kafka version, the Kafka manager keeps its KRaft `metadataVersion` until every Kafka pod has run the new version and been Ready for 5 minutes, then raises it to the new version's line (for example, `4.2`); Strimzi applies the change without restarting pods. The metadata version is never lowered, so minor version upgrades (for example, `3.8` → `4.2`) are irreversible, and downgrading to an earlier minor version is rejected.
 
 #### Strimzi 0.51.0 Rebase and ACP 4.1+ Baseline
 - Rebased the underlying Strimzi Cluster Operator from `0.48.0` to **`0.51.0`** (underlying Strimzi CRDs continue to be managed on `v1beta2` behind the `middleware.alauda.io/v1` `Rds*` API layer).
@@ -46,7 +46,7 @@ The following table shows the compatibility matrix between **Alauda Data Service
 - Upgraded `kafka-exporter` (`IBM/sarama v1.61.1`), fixing consumer-protocol (KIP-848) group member reporting and intermittent missing lag-sum series.
 - Added `kafka_consumergroup_lag_sum` and `kafka_consumergroup_members` to the `kafka-service-monitor` Prometheus keep-list.
 - Fixed MirrorMaker 2 `MirrorSourceConnector` JMX exporter rules for Kafka 4.x (`source=` MBean key) and added automatic in-place ConfigMap updates for existing `RdsMirrorMaker2` instances.
-- Shipped the built-in **Strimzi KRaft** controller quorum Grafana dashboard (`kafka-kraft-grafana-dashboard`).
+- Shipped the built-in KRaft controller quorum dashboard **Alauda Data Services Streaming E1 KRaft** (platform monitoring dashboard `kafka-kraft` and `GrafanaDashboard` `kafka-kraft-grafana-dashboard`), and removed the ZooKeeper dashboard that earlier releases installed.
 
 #### Updated Lifecycle Policy
 - Starting with `v4.4.0`, every minor release is supported for **2 years**: **1 year of Active (Full) Support** followed by **1 year of Maintenance Support**.
@@ -54,6 +54,7 @@ The following table shows the compatibility matrix between **Alauda Data Service
 
 ### Upgrade and Compatibility Notices
 - Independently managed community `KafkaUser` resources (not created through `RdsKafkaUser`) must migrate `acls[].operation` to `acls[].operations` before upgrading to `v4.4.0`. See [Upgrade](./upgrade.mdx).
+- Instances on the Manual upgrade policy (`spec.upgradeOption.autoUpgrade: false`) keep their Kafka runtime and pods across the Operator upgrade. Upgrading such an instance, or any edit to its `spec`, moves it to the `v4.4.0` runtime with one rolling restart. See [Upgrade](./upgrade.mdx#what-changes-in-v440).
 
 ## v4.3.2
 

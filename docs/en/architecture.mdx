@@ -24,7 +24,7 @@ The Operator runs in `kafka-system` as a single Deployment (`strimzi-cluster-ope
 | **Strimzi Cluster Operator (`0.51.0`)** | Reconciles `v1beta2` Strimzi `Kafka` and `KafkaNodePool` CRs into `StrimziPodSet` workloads, PersistentVolumeClaims (PVCs), Kubernetes Services, Cluster CA / Clients CA Secrets, and orchestrates rolling updates and certificate renewals. |
 
 <Directive type="note" title="Rds* Resources Own Their Underlying Strimzi Resources">
-Always manage instances, topics, users, and MirrorMaker 2 pipelines through `RdsKafka`, `RdsTopic`, `RdsKafkaUser`, and `RdsMirrorMaker2`. Direct edits to generated `Kafka` or `KafkaNodePool` CRs are overwritten on the next reconcile.
+Always manage instances, topics, users, and MirrorMaker 2 pipelines through `RdsKafka`, `RdsTopic`, `RdsKafkaUser`, and `RdsMirrorMaker2`. Direct edits to the generated `Kafka`, `KafkaNodePool`, `KafkaTopic`, `KafkaUser`, or `KafkaMirrorMaker2` resources are not preserved: `kafka-manager` regenerates them from the `Rds*` resource the next time its `spec` changes or the instance is upgraded.
 </Directive>
 
 ## Data Plane Components \{#data-plane}

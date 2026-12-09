@@ -9,15 +9,24 @@ title: Monitoring and Alerts
 
 # Monitoring and Alerts
 
-Alauda Data Services Streaming E1 (`v4.4.0`) ships integrated JMX metrics (brokers, KRaft controllers, MirrorMaker 2), an upgraded **Kafka Exporter** (port `9404`, with KIP-848 consumer group protocol support), a managed Prometheus `ServiceMonitor` (`kafka-service-monitor` in `kafka-system`), and built-in Grafana dashboards for both **Broker Overview** (`strimzi-kafka-overview`) and **KRaft Controller Quorum** (`kafka-kraft-grafana-dashboard`).
+Alauda Data Services Streaming E1 (`v4.4.0`) ships integrated JMX metrics (brokers, KRaft controllers, MirrorMaker 2), an upgraded **Kafka Exporter** (port `9404`, with KIP-848 consumer group protocol support), a managed Prometheus `ServiceMonitor` (`kafka-service-monitor` in `kafka-system`), and four built-in dashboards:
+
+| Dashboard | Content | Where It Appears |
+| :--- | :--- | :--- |
+| **Alauda Data Services Streaming E1** | Broker overview: brokers online, active controllers, partition health, CPU, memory, JVM, throughput, and request rates. | The instance's **Monitoring** tab. |
+| **Alauda Data Services Streaming E1 KRaft** | KRaft controller quorum: voters, leader, epoch, Raft state, high watermark, metadata commit latency and record rates, plus controller CPU, memory, disk, and JVM. | Platform monitoring dashboards only. |
+| **Alauda Data Services Streaming E1 Topic** | Topic count, message count, and per-topic byte, message, and request rates. | Platform monitoring dashboards only. |
+| **Alauda Data Services Streaming E1 Mirror Maker 2** | MirrorMaker 2 connectors, tasks, record rate, record age, replication latency, and consumer lag. | The **transmission monitoring** drawer on the **Data synchronization** tab. |
+
+`kafka-manager` installs these dashboards as platform monitoring dashboards (`MonitorDashboard` objects `kafka`, `kafka-kraft`, `topic`, and `kafka-mirrormaker2` in `cpaas-system`, folder `dataservices-kafka`). It also creates the first three as `GrafanaDashboard` objects in the `operators` namespace (`kafka-grafana-dashboard`, `kafka-kraft-grafana-dashboard`, `kafka-topic-grafana-dashboard`), and it deletes the ZooKeeper dashboard that earlier releases installed.
 
 ## View Monitoring Dashboards
 
 <Tabs>
   <Tab label="Web Console">
     1. Navigate to **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name***.
-    2. Open the **Monitoring** tab to inspect real-time resource, broker throughput, partition health, and KRaft controller metrics.
-    3. For MirrorMaker 2 replication metrics, open the **Data synchronization** tab and click **Monitoring** next to **Transmission status**.
+    2. Open the **Monitoring** tab. It shows the **Alauda Data Services Streaming E1** dashboard filtered to this instance: resources, broker throughput, partition health, and the active controller count. For KRaft quorum or per-topic panels, open the **KRaft** or **Topic** dashboard in the platform's monitoring dashboards (folder `dataservices-kafka`).
+    3. For MirrorMaker 2 replication metrics, open the **Data synchronization** tab and click the icon next to **transmission monitoring**. A drawer opens with the **Alauda Data Services Streaming E1 Mirror Maker 2** dashboard.
   </Tab>
   <Tab label="CLI">
     Verify that the Operator's Prometheus `ServiceMonitor`, metrics Services, and exporter Pod are running:
@@ -26,23 +35,46 @@ Alauda Data Services Streaming E1 (`v4.4.0`) ships integrated JMX metrics (broke
     # Inspect the managed ServiceMonitor and its metric keep-list
     kubectl -n kafka-system get servicemonitor kafka-service-monitor -o yaml
 
-    # Inspect metrics and exporter Services for an instance
+    # Inspect the metrics and exporter Services of an instance
     kubectl -n <namespace> get svc -l strimzi.io/cluster=<instance> | grep -E "metrics|exporter"
 
-    # Spot-check live metrics directly from Kafka Exporter (:9404)
-    kubectl -n <namespace> exec deploy/<instance>-kafka-exporter -- \
-      wget -qO- http://localhost:9404/metrics | grep -E "^kafka_(brokers|consumergroup_lag|consumergroup_members)" | head -n 20
+    # Spot-check live metrics from Kafka Exporter (:9404) through the Kubernetes API service proxy
+    kubectl get --raw "/api/v1/namespaces/<namespace>/services/<instance>-kafka-exporter:9404/proxy/metrics" \
+      | grep -E "^kafka_(brokers|consumergroup_lag|consumergroup_members)" | head -n 20
+
+    # Spot-check broker and controller JMX metrics the same way
+    kubectl get --raw "/api/v1/namespaces/<namespace>/services/<instance>-kafka-metrics:9404/proxy/metrics" \
+      | grep -E "^kafka_server_replicamanager_(leadercount|underreplicatedpartitions)" | head -n 20
     ```
+
+    The service proxy requests need the `get` permission on `services/proxy` in the instance namespace.
   </Tab>
 </Tabs>
 
 <Directive type="note" title="Prometheus Keep-List Filtering">
-`kafka-service-monitor` scrapes port `tcp-prometheus` every `15s` with `jobLabel: strimzi.io/cluster` and applies a `metricRelabelings` (`action: keep`) filter so Prometheus stores only curated Kafka, KRaft, Exporter, and MirrorMaker 2 metrics. If you need a raw JMX or Exporter metric outside the keep-list below, create an additional `ServiceMonitor` or `PodMonitor` for your custom scrape target.
+`kafka-service-monitor` selects, in every namespace, Services labeled `app.kubernetes.io/managed-by: strimzi-cluster-operator` with `strimzi.io/kind` `Kafka` or `KafkaMirrorMaker2`: the metrics Services that `kafka-manager` creates for each instance and each MirrorMaker 2. It scrapes port `tcp-prometheus` every `15s` with `jobLabel: strimzi.io/cluster` and applies a `metricRelabelings` (`action: keep`) filter so Prometheus stores only curated Kafka, KRaft, Exporter, and MirrorMaker 2 metrics. If you need a raw JMX or Exporter metric outside the keep-list below, create an additional `ServiceMonitor` or `PodMonitor` for your custom scrape target. Do not edit `kafka-service-monitor` itself: `kafka-manager` recreates it when it is deleted and rewrites it each time `kafka-manager` starts.
 </Directive>
+
+<Directive type="note" title="Missing Monitoring CRDs">
+`kafka-manager` checks `kafka-service-monitor` and the `GrafanaDashboard` objects at the end of every `RdsKafka` reconcile. On a cluster without the `servicemonitors.monitoring.coreos.com` or `grafanadashboards.ait.alauda.io` CRD, every reconcile records a `FailedReconcile` event for this; the instance phase is not affected.
+</Directive>
+
+## Per-Instance Monitoring Objects
+
+For each `RdsKafka` and each `RdsMirrorMaker2`, `kafka-manager` maintains the following objects and recreates any that are deleted within a reconcile cycle:
+
+| Object | Purpose |
+| :--- | :--- |
+| ConfigMap `<instance>-metrics` (key `kafka-metrics-config.yml`) | JMX exporter rules, referenced by `spec.kafka.metricsConfig` of the generated `Kafka`. If you edit the rules, `kafka-manager` keeps your version; it replaces the content only when it still equals the built-in rules of an earlier release. |
+| Service `<instance>-kafka-metrics` (port `tcp-prometheus`, `9404`) | JMX metrics of every broker and controller Pod. |
+| Service `<instance>-kafka-exporter` (port `tcp-prometheus`, `9404`) | Kafka Exporter metrics (brokers, consumer group lag and members, topic offsets). |
+| ConfigMap and Service `<mm2-name>-mm2-metrics` (key `metrics-config.yml`; port `tcp-prometheus`, `9404`) | JMX exporter rules and metrics endpoint of each `RdsMirrorMaker2`. |
+
+Kafka Exporter is always deployed and cannot be disabled. Without `spec.kafkaExporter` in the `RdsKafka`, it exports every consumer group and topic (`groupRegex: ".*"`, `topicRegex: ".*"`) and requests and limits `1` CPU and `2Gi` memory. Set `spec.kafkaExporter.groupRegex`, `topicRegex`, or `resources` to narrow what it exports or to resize it; the exporter Pod is replaced to apply the change.
 
 ## Key Collected Metrics (v4.4.0)
 
-The table below lists the primary metrics retained by `kafka-service-monitor` (where `job="<instance>"` and `namespace="<namespace>"`):
+The table below lists the primary metrics retained by `kafka-service-monitor`. Kafka metrics carry `job="<instance>"` and `namespace="<namespace>"`; MirrorMaker 2 metrics carry `job="<mm2-name>"`. `kubelet_volume_stats_*` metrics come from the platform's kubelet scrape, not from `kafka-service-monitor`.
 
 ### Broker, Partition, and KRaft Quorum Health
 
@@ -103,7 +135,7 @@ ACP Data Services includes predefined Kafka alert indicators under **Alerts > Ru
 | **Partitions Under Min ISR** | `> 0` for `2m` | `sum by(namespace,job)(kafka_cluster_partition_underminisr{namespace="<ns>",job="<instance>"}) > 0` |
 | **Active KRaft Controller Count** | `!= 1` for `1m` | `sum by(namespace,job)(kafka_controller_kafkacontroller_activecontrollercount{namespace="<ns>",job="<instance>"}) != 1` |
 | **Consumer Group Lag** | Workload-specific for `10m` | `sum by(namespace,job,consumergroup,topic)(kafka_consumergroup_lag{namespace="<ns>",job="<instance>"}) > 10000` |
-| **Broker PVC Available Space** | `< 20%` (or fixed GiB threshold) | `kubelet_volume_stats_available_bytes{namespace="<ns>",persistentvolumeclaim=~"data-.*<instance>.*"} < 10737418240` |
+| **Kafka PVC Available Space** | `< 20%` (or fixed GiB threshold) | `kubelet_volume_stats_available_bytes{namespace="<ns>",persistentvolumeclaim=~"data-.*<instance>-.*"} < 10737418240` (matches broker and controller volumes) |
 
 ### Create an Alert Rule
 
@@ -115,9 +147,22 @@ ACP Data Services includes predefined Kafka alert indicators under **Alerts > Ru
     4. Click **Create**.
   </Tab>
   <Tab label="CLI">
-    Define custom `PrometheusRule` objects in the target namespace (if platform PrometheusRule discovery is enabled), or manage alert rules through the ACP alerting API. Refer to <ExternalSiteLink name="acp" href="appservice/unified-om/alert-policy-mgt/index" children="Alert Management" />.
+    Define custom `PrometheusRule` objects in the target namespace (if platform PrometheusRule discovery is enabled), or manage alert rules through the ACP alerting API. The rules the Web Console creates carry the label `prometheus: kube-prometheus`; give custom rules the same label, and check the platform Prometheus rule selector if a rule is not loaded. Refer to <ExternalSiteLink name="acp" href="appservice/unified-om/alert-policy-mgt/index" children="Alert Management" />.
   </Tab>
 </Tabs>
+
+### MirrorMaker 2 Alert Rules \{#mirrormaker-2-alert-rules}
+
+The **Data synchronization** tab has a **Rules** switch. Turning it on creates the `PrometheusRule` `<instance>-mm2-alert` in the instance namespace, labeled `mirror-maker-2=<instance>`, with four rules that each fire after `30s`:
+
+| Rule | Severity | Condition |
+| :--- | :--- | :--- |
+| `active-connector` | High | `sum(kafka_connect_worker_connector_count{job="<mm2-name>"}) <= 0` |
+| `task-count` | High | `sum(kafka_connect_worker_task_count{job="<mm2-name>"}) <= 0` |
+| `pod-cpu` | Medium | MirrorMaker 2 container CPU usage above `95%` of its CPU limit. |
+| `consumer-lag` | Medium | `sum(kafka_consumer_fetch_manager_records_lag{clientid=~".*replication-consumer.*",job="<mm2-name>"}) > 10000` |
+
+The switch is available only when the monitoring and alerting components are deployed in the cluster and you may create `PrometheusRule` objects in the namespace. Once the rule exists, the switch is replaced by a link that opens the rule in the alert policy pages; to turn the alerts off, delete the `PrometheusRule`. The rule is owned by the `RdsMirrorMaker2` and is deleted with it.
 
 ## Related Guides
 

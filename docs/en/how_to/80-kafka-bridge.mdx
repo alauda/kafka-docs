@@ -15,7 +15,7 @@ title: Using Kafka Bridge
 - Use **Kafka Bridge** for lightweight HTTP producers/consumers or integration layers that cannot embed a native Kafka client.
 - Use **native Kafka clients** ([Client Configuration Reference](./40-config.mdx)) for high-throughput, low-latency, or transactional workloads.
 - Use **[Kafka Connect](./70-kafka-connect.mdx)** for continuous data pipelines between Kafka and external databases, object storage, or search engines.
-- `KafkaBridge` (`kafka.strimzi.io/v1beta2`) is deployed and managed via `kubectl` directly through Strimzi Cluster Operator alongside your `RdsKafka` instances.
+- `KafkaBridge` (`kafka.strimzi.io/v1beta2`) is deployed and managed via `kubectl` directly through Strimzi Cluster Operator alongside your `RdsKafka` instances. `v1beta2` is deprecated in this Strimzi release, so `kubectl` prints a warning; the `v1` API is also served, requires `replicas`, and no longer accepts `enableMetrics`.
 </Directive>
 
 ## Prerequisites
@@ -47,21 +47,26 @@ spec:
           name: http-events
           patternType: literal
         operation: All
+        host: "*"
       - resource:
           type: group
           name: bridge-consumers-
           patternType: prefix
         operation: Read
+        host: "*"
 EOF
 ```
+
+Every ACL entry needs `resource`, `operation`, and `host`; `"*"` allows any client host.
 
 ## Step 2: Deploy `KafkaBridge`
 
 <Directive type="warning" title="Consumer Instance Affinity (Keep replicas: 1 Unless Sticky Routing Is Enforced)">
 Kafka Bridge holds HTTP consumer instances **in Pod memory**. All requests (`subscription`, `records`, `offsets`, `DELETE`) for a given consumer instance **must** land on the exact Bridge Pod that created it.
 - Keep `spec.replicas: 1` by default whenever consumer APIs are used.
-- Only scale `replicas > 1` for consumer workloads if your Ingress/API gateway enforces sticky session affinity, or dedicate a separate multi-replica Bridge for producer-only traffic.
+- Only scale `replicas > 1` for consumer workloads if your Ingress/API gateway enforces sticky session affinity, or dedicate a separate multi-replica Bridge for producer-only traffic (`spec.consumer.enabled: false` turns the consumer API off).
 - If a Bridge Pod restarts, in-memory consumer instances are lost and HTTP clients must recreate and re-subscribe them.
+- Idle consumer instances are never removed by default (`spec.consumer.timeoutSeconds: -1`). Set a timeout, for example `spec.consumer.timeoutSeconds: 300`, so abandoned consumers do not accumulate.
 </Directive>
 
 <Tabs>
@@ -203,12 +208,12 @@ curl -X GET http://localhost:8080/consumers/bridge-consumers-app1/instances/cons
 # 4. Commit offsets after processing (when enable.auto.commit is false)
 curl -X POST http://localhost:8080/consumers/bridge-consumers-app1/instances/consumer-1/offsets
 
-# 5. Delete the consumer instance when finished so it does not hold memory until idle timeout
+# 5. Delete the consumer instance when finished; without spec.consumer.timeoutSeconds it is never removed
 curl -X DELETE http://localhost:8080/consumers/bridge-consumers-app1/instances/consumer-1
 ```
 
 <Directive type="note" title="Managing Topics with RdsTopic">
-Manage topics declaratively through `RdsTopic` ([Topic Management](../functions/30-topic.mdx)) rather than Bridge admin endpoints so topics remain tracked in the Web Console. If your workflow relies on the optional `POST /admin/topics` endpoint, verify it is published in `GET /openapi` on your deployed Bridge image first.
+Manage topics declaratively through `RdsTopic` ([Topic Management](../functions/30-topic.mdx)) rather than the Bridge's `POST /admin/topics` endpoint. A topic the Bridge creates is not an `RdsTopic` and does not appear in the Web Console until you import it (see **Synchronize (Import) Client-Created Topics** in [Topic Management](../functions/30-topic.mdx)). The Bridge user needs `Create` on the topic to use that endpoint.
 </Directive>
 
 ## Exposing Kafka Bridge Securely on ACP
@@ -218,6 +223,8 @@ Kafka Bridge does **not** enforce HTTP client authentication on its own—every 
 1. **In-cluster `ClusterIP` + `NetworkPolicy`** (default and safest): restrict ingress to trusted client namespaces/Pods only.
 2. **External `Ingress` behind an API gateway or reverse proxy**: terminate TLS and enforce authentication (OAuth/OIDC, JWT, or mTLS) and rate limiting at the gateway layer.
 3. **Least-privilege Kafka ACLs**: scope the Bridge's `RdsKafkaUser` strictly to required topics and consumer groups.
+
+The Bridge serves `/metrics`, `/openapi`, and `/admin/topics` on the same HTTP port as the record APIs. An `Ingress` that forwards every path, like the example below, exposes them too; allow only the paths your clients need at the gateway.
 </Directive>
 
 ### Default In-Cluster Access (`ClusterIP` + `NetworkPolicy`)
@@ -295,8 +302,8 @@ spec:
 
 | Capability | `KafkaBridge` Spec Configuration |
 | :--- | :--- |
-| **Prometheus Metrics** | Configure `spec.metricsConfig` (`type: jmxPrometheusExporter`) referencing a ConfigMap with JMX rules. The Prometheus JMX Exporter runs **in-process** on port `9404` (no sidecar). Scrape via a `ServiceMonitor` or `PodMonitor`. |
-| **Logging (`log4j2`)** | Configure `spec.logging` (`type: inline` with `rootLogger.level: INFO` and `io.strimzi.kafka.bridge`, or `type: external` via ConfigMap). Lower health-check loggers (`http.openapi.operation.healthy` / `ready`) to `WARN` to reduce log noise. |
+| **Prometheus Metrics** | Configure `spec.metricsConfig` (`type: jmxPrometheusExporter` referencing a ConfigMap with JMX rules, or `type: strimziMetricsReporter`). The Bridge serves metrics at `/metrics` on its HTTP port (`8080`, port name `rest-api`), not on `9404`. The product's `kafka-service-monitor` does not cover the Bridge: create a `PodMonitor` that selects `strimzi.io/kind: KafkaBridge` Pods and scrapes port `rest-api`, path `/metrics`, labeled `prometheus: kube-prometheus` like the product's own `ServiceMonitor` (check the platform Prometheus selectors if the target does not appear). |
+| **Logging (`log4j2`)** | Configure `spec.logging` (`type: inline` with `rootLogger.level` and `logger.bridge.level` for `io.strimzi.kafka.bridge`, or `type: external` via ConfigMap). The default configuration already sets the health-check loggers `logger.healthy.level` and `logger.ready.level` (`http.openapi.operation.healthy` / `ready`) to `WARN`. |
 | **Distributed Tracing** | Set `spec.tracing.type: opentelemetry` and pass `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_SERVICE_NAME` in `spec.template.bridgeContainer.env`. |
 | **JVM & Probes** | Set `spec.jvmOptions` (`-Xms`, `-Xmx`) sized inside `spec.resources` memory limits, and tune `livenessProbe` / `readinessProbe` if needed. |
 
@@ -307,5 +314,5 @@ spec:
 | `KafkaBridge` stays `NotReady` | Run `kubectl describe kafkabridge <name>` and inspect Pod logs; verify `<instance>-kafka-bootstrap` connectivity, CA Secret, SCRAM password Secret, and `RdsKafkaUser` ACLs. |
 | `POST /topics/<topic>` fails with `403` / `500` | Confirm the topic exists (`RdsTopic`), the `Content-Type` header matches the payload (`json.v2+json` vs. `binary.v2+json`), and the Bridge `RdsKafkaUser` has `Write` + `Describe` ACLs. |
 | `GET .../records` returns `[]` | On the very first poll after subscribing, Kafka consumer group assignment may still be in progress—retry after 1–2 seconds. Otherwise check `auto.offset.reset`, committed offsets, and topic data. |
-| `404 Consumer instance not found` | Either the consumer timed out after being idle, the Bridge Pod restarted, or `replicas > 1` routed the request to a different Bridge Pod without sticky session affinity. Recreate the consumer and verify single-replica or sticky routing. |
+| `404 Consumer instance not found` | Either the consumer was removed after `spec.consumer.timeoutSeconds` of inactivity (only when a timeout is set), the Bridge Pod restarted, or `replicas > 1` routed the request to a different Bridge Pod without sticky session affinity. Recreate the consumer and verify single-replica or sticky routing. |
 | Browser requests blocked by CORS | Verify `spec.http.cors.allowedOrigins` and `allowedMethods`, plus any CORS headers handled by your Ingress/API gateway. |
