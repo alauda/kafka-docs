@@ -9,7 +9,7 @@ title: Upgrade a Kafka Instance
 
 # Upgrade a Kafka Instance
 
-Upgrading the **Alauda Data Services Streaming E1 Operator** (see [Upgrade](../upgrade.mdx)) does **not** automatically change every instance's Kafka minor version (`3.8` → `4.2`), nor does it roll instances whose upgrade policy is set to **Manual**.
+Upgrading the **Alauda Data Services Streaming E1 Operator** (see [Upgrade](../upgrade.mdx)) does **not** automatically change every instance's Kafka minor version (`3.8` → `4.2`), nor does it roll instances whose upgrade policy is set to **Manual** as long as their `spec` is unchanged. Any edit to such an instance's `spec` (patching `spec.version`, scaling, resources, storage, parameters, or scheduling) switches it to the current Operator bundle and rolls its Pods, moving `spec.upgradeOption.crVersion` forward at the same time. Instances created in the Web Console use the Manual policy; instances created with the CLI that omit `spec.upgradeOption` use Automatic.
 
 This guide covers the two instance-level upgrade operations in **`v4.4.0`**:
 
@@ -17,7 +17,7 @@ This guide covers the two instance-level upgrade operations in **`v4.4.0`**:
 2. **Kafka minor version upgrade (`3.8` → `4.2`)**: Upgrading a Kafka `3.8` KRaft instance to `4.2.2`.
 
 <Directive type="warning" title="Minor Version Upgrades Are Irreversible">
-Upgrading an instance from Kafka `3.8` to `4.2` automatically advances the cluster's KRaft `metadataVersion` to match Kafka `4.2`. Once upgraded, **downgrading back to `3.8` is not supported and is rejected by the Operator**. Verify all client compatibility requirements in a non-production environment before upgrading production clusters.
+Upgrading an instance from Kafka `3.8` to `4.2` keeps the cluster's KRaft `metadataVersion` during the rolling update. Once the instance is `Active` and every Kafka Pod has run `4.2.2` and been Ready for 5 minutes, `kafka-manager` raises it to `4.2` and records a `MetadataFinalize` event; the Strimzi Cluster Operator applies the change without restarting Pods. After that, a request for `spec.version: "3.8"` is rejected with a `FailedReconcile` warning event (`metadata <version> is incompatible with the Kafka 3 runtime`), and other edits to the `spec` do not apply until `spec.version` is set back to `"4.2"`. **Downgrading back to `3.8` is not supported**; do not rely on a rollback even in the first minutes. Verify all client compatibility requirements in a non-production environment before upgrading production clusters.
 </Directive>
 
 ## Prerequisites
@@ -34,37 +34,39 @@ Complete these checks before upgrading any production instance:
 
 ## 1. Component / Patch Upgrade (Same Minor Line)
 
-Use this procedure when an instance has `autoUpgrade: false` (Manual policy) and a newer Operator patch (`crVersion`) or same-minor Kafka patch (such as `4.2.0` → `4.2.2`) is available.
+Use this procedure when an instance has `autoUpgrade: false` (Manual policy) and a newer Operator patch (`crVersion`) or same-minor Kafka patch (such as `4.2.0` → `4.2.2`) is available. An instance still on Kafka `4.1.x` (from `v4.2.x`) moves directly to `4.2.2` through the same procedure; the Web Console shows no upgrade banner for it, so use the CLI or the instance's **Update** page.
 
 <Tabs>
   <Tab label="CLI">
-    Check the instance's current `crVersion` and the cluster's latest `ImageVersion`:
+    Check the instance's current `crVersion` (an empty `AUTO_UPGRADE` means Automatic) and the pending target version, which `kafka-manager` records in the annotations `middleware.upgrade.crVersion` and `middleware.upgrade.component.version`:
 
     ```bash
     kubectl -n <namespace> get rdskafka <instance> \
       -o custom-columns="NAME:.metadata.name,VERSION:.spec.version,CR_VERSION:.status.upgradeStatus.crVersion,AUTO_UPGRADE:.spec.upgradeOption.autoUpgrade,PHASE:.status.phase"
-    kubectl get imageversion | grep kafka
+    kubectl -n <namespace> get rdskafka <instance> \
+      -o jsonpath='{.metadata.annotations.middleware\.upgrade\.crVersion}{" "}{.metadata.annotations.middleware\.upgrade\.component\.version}{"\n"}'
     ```
 
-    Advance `spec.upgradeOption.crVersion` to the target bundle version (for example, `4.4.0`) to trigger a rolling update while keeping `autoUpgrade: false`:
+    Advance `spec.upgradeOption.crVersion` to the value of the `middleware.upgrade.crVersion` annotation (the new Operator version, for example `v4.4.0`, including the `v`) to trigger a rolling update while keeping `autoUpgrade: false`. Any other value never matches the Operator version, and nothing is upgraded:
 
     ```bash
     kubectl -n <namespace> patch rdskafka <instance> --type=merge \
-      --patch='{"spec":{"upgradeOption":{"autoUpgrade":false,"crVersion":"4.4.0"}}}'
+      --patch='{"spec":{"upgradeOption":{"autoUpgrade":false,"crVersion":"v4.4.0"}}}'
     ```
 
     Watch the rolling update converge:
 
     ```bash
-    kubectl -n <namespace> get rdskafka <instance> -w
+    kubectl -n <namespace> get rdskafka <instance> -w \
+      -o custom-columns="NAME:.metadata.name,PHASE:.status.phase,CR_VERSION:.status.upgradeStatus.crVersion"
     kubectl -n <namespace> get pods -l strimzi.io/cluster=<instance> -w
     ```
   </Tab>
   <Tab label="Web Console">
     **Single instance:**
     1. Open **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name***.
-    2. When an upgrade banner appears, click **Upgrade now**.
-    3. Review the target component and plugin version changes, then click **Upgrade now** to confirm.
+    2. In the **Minor version upgrade notice** banner, click **Upgrade now**.
+    3. In the **Instance minor version upgrade** dialog, review the **Component target version**, then click **Upgrade now** to confirm.
     4. Wait until the instance status returns to **Running**.
 
     **Batch upgrade (Platform Administrator):**
@@ -78,7 +80,7 @@ Use this procedure when an instance has `autoUpgrade: false` (Manual policy) and
 
 <Tabs>
   <Tab label="CLI">
-    Patch `spec.version` from `"3.8"` to `"4.2"` (deploys `4.2.2` and automatically advances KRaft `metadataVersion` after brokers and controllers converge):
+    An instance still on `3.8.0` must first be refreshed to `3.8.1` (section 1). Then patch `spec.version` from `"3.8"` to `"4.2"`. The rolling update deploys `4.2.2` and keeps the KRaft metadata version; `kafka-manager` raises it to `4.2` once every Kafka Pod has been Ready on `4.2.2` for 5 minutes:
 
     ```bash
     kubectl -n <namespace> patch rdskafka <instance> --type=merge \
@@ -95,24 +97,25 @@ Use this procedure when an instance has `autoUpgrade: false` (Manual policy) and
   </Tab>
   <Tab label="Web Console">
     1. Open **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name***.
-    2. Click **Upgrade now** in the version upgrade banner at the top of the details page.
+    2. Click **Upgrade now** in the **Instance upgrade** banner at the top of the details page. This banner appears only while the instance has a pending Operator upgrade; for an instance already on the current Operator version, click **Update** and select `4.2` in the **Version** field instead.
     3. Confirm the target Kafka version (`4.2`) and wait for all controller and broker Pods to complete rolling restarts.
   </Tab>
 </Tabs>
 
 ### Verify After Upgrade
 
-1. Confirm `RdsKafka` is `Active` and `Kafka` reports `Ready=True` with `STATUS_META` updated to the Kafka `4.2` metadata level (`4.2-IV1`):
+1. Confirm `RdsKafka` is `Active` and `Kafka` reports `Ready=True` with `STATUS_META` updated to the Kafka `4.2` metadata level (`4.2-IV1`). `STATUS_META` keeps the previous level (for example `3.8-IV0`) for at least 5 minutes after all Pods are Ready on `4.2.2`:
 
    ```bash
    kubectl -n <namespace> get kafka <instance> \
      -o custom-columns="NAME:.metadata.name,VERSION:.spec.kafka.version,STATUS_META:.status.kafkaMetadataVersion,READY:.status.conditions[?(@.type=='Ready')].status"
    ```
 
-2. Optionally inspect the finalized KRaft feature levels directly from a broker Pod (pass `--command-config /tmp/client.properties` if the listener requires TLS or authentication; see [Client Configuration Reference](./40-config.mdx#testing-from-inside-the-cluster)):
+2. Optionally inspect the finalized KRaft feature levels directly from a broker Pod. Port `9092` is the `plain` listener, which exists only if it is enabled; otherwise use `9093`, and pass `--command-config /tmp/client.properties` if the listener requires TLS or authentication (see [Client Configuration Reference](./40-config.mdx#testing-from-inside-the-cluster)):
 
    ```bash
-   kubectl -n <namespace> exec <instance>-broker-<suffix>-0 -c kafka -- \
+   POD=$(kubectl -n <namespace> get pods -l strimzi.io/cluster=<instance>,strimzi.io/broker-role=true -o name | head -n1)
+   kubectl -n <namespace> exec "$POD" -c kafka -- \
      /opt/kafka/bin/kafka-features.sh --bootstrap-server <instance>-kafka-bootstrap:9092 describe
    ```
 

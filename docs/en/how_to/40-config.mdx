@@ -30,14 +30,17 @@ a Kafka 4.2 instance.
 | `true` | `scram-sha-512` | `SASL_SSL` | required | username and password |
 | `true` | `tls` | `SSL` | required | keystore (certificate and private key) |
 
-`authentication.type: tls` with `tls: false` does not exist — the operator forces `tls: true`.
+`authentication.type: tls` with `tls: false` does not exist: on the `external` listener the operator
+forces `tls: true`, and on the `plain` listener the instance goes to `Failed` with
+`listener plain cannot use tls type authentication with disabled TLS encryption`.
 
 - **Trust material** proves to the client that the broker is genuine. It comes from the instance's
   cluster certificate authority.
 - **Client identity material** proves to the broker who the client is. It comes from the Kafka user.
 
-The same five rows apply to the internal `plain` (port 9092) and `tls` (port 9093) listeners; only
-the address and the reachability differ.
+The internal `plain` listener (port 9092) never encrypts and uses the first two rows; the internal
+`tls` listener (port 9093) always encrypts and uses the last three. Only the address and the
+reachability differ from the `external` listener.
 
 <Directive type="warning" title="A listener without authentication is not usable when authorization is on">
 If the instance sets `spec.kafka.authorization.type: simple` and a listener has no `authentication`,
@@ -171,6 +174,9 @@ password authenticates the client, it does not encrypt the connection.
     kubectl -n <namespace> get kafka <instance> \
       -o jsonpath='{.status.listeners[?(@.name=="external")].certificates[0]}' > ca.crt
     ```
+
+    Only listeners with TLS enabled carry `certificates`; for the in-cluster listener use
+    `@.name=="tls"`.
   </Tab>
   <Tab label="SCRAM-SHA-512 password">
     ```bash
@@ -178,8 +184,8 @@ password authenticates the client, it does not encrypt the connection.
       -o jsonpath='{.data.password}' | base64 -d
     ```
 
-    In the web console the same value is on the **User Management** tab, under the secret linked to
-    the user.
+    In the Web Console, open the **User Management** tab, click the user's name, and on the
+    **Detail Info** tab follow the **Secret** link to the Secret that holds the `password` key.
   </Tab>
 </Tabs>
 
@@ -227,7 +233,9 @@ rather than baking them in.
 Leave this at its default. Only set it to an empty value when the broker certificates cannot be made
 to contain the addresses your client uses — see
 [Making TLS hostname verification work](./20-connect.mdx#making-tls-hostname-verification-work) for
-the alternatives and what the check protects against.
+the alternatives and what the check protects against. The Java and Go samples that the Web Console
+shows under **Copy Connection Address** switch hostname verification off; do not carry that setting
+into production.
 
 ## Ready-to-use configuration files
 
@@ -394,19 +402,25 @@ against a 4.2 broker and merely print a deprecation warning. The other tools, in
 ### Testing from inside the cluster \{#testing-from-inside-the-cluster}
 
 The tools ship inside the broker image, which is the quickest way to check an instance without
-installing a client. The trust material is already mounted in the broker pod, so only the
-credentials have to be supplied:
+installing a client. Brokers of instances on the current Operator version do not mount the cluster
+CA certificate, so copy it into the pod's writable `/tmp` first, then supply the credentials:
 
 ```bash
-kubectl -n <namespace> exec <instance>-broker-<suffix>-0 -c kafka -- sh -c '
+# Any broker pod of the instance
+POD=$(kubectl -n <namespace> get pods -l strimzi.io/cluster=<instance>,strimzi.io/broker-role=true -o name | head -n1)
+
+# Copy the cluster CA certificate into the pod
+kubectl -n <namespace> get secret <instance>-cluster-ca-cert -o jsonpath='{.data.ca\.crt}' | base64 -d | \
+  kubectl -n <namespace> exec -i "$POD" -c kafka -- sh -c 'cat > /tmp/ca.crt'
+
+kubectl -n <namespace> exec "$POD" -c kafka -- sh -c '
 cat > /tmp/client.properties <<EOF
 security.protocol=SASL_SSL
 sasl.mechanism=SCRAM-SHA-512
 sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required \
     username="<user>" password="<password>";
-ssl.truststore.type=PKCS12
-ssl.truststore.location=/opt/kafka/cluster-ca-certs/ca.p12
-ssl.truststore.password=$(cat /opt/kafka/cluster-ca-certs/ca.password)
+ssl.truststore.type=PEM
+ssl.truststore.location=/tmp/ca.crt
 EOF
 /opt/kafka/bin/kafka-topics.sh --bootstrap-server <bootstrap-address> \
   --command-config /tmp/client.properties --list'
@@ -415,7 +429,17 @@ EOF
 | Path in the broker pod | Contents |
 | --- | --- |
 | `/opt/kafka/bin/` | The Kafka command line tools |
-| `/opt/kafka/cluster-ca-certs/` | `ca.crt`, `ca.p12` and `ca.password` — the trust material |
+| `/tmp/` | Writable scratch space for the files you copy in, such as `ca.crt` and `client.properties` |
+
+Instances that have not yet been upgraded to the current Operator version still mount the trust
+material at `/opt/kafka/cluster-ca-certs/` (`ca.crt`, `ca.p12`, and `ca.password`).
+
+The `security.protocol` in `client.properties` must match the listener that `--bootstrap-server`
+points at: `<instance>-kafka-bootstrap:9093` for the `tls` listener (as above) or
+`<instance>-kafka-bootstrap:9092` for the `plain` listener (`SASL_PLAINTEXT` or `PLAINTEXT`, without
+the truststore lines). The `plain` listener exists only if `spec.kafka.listeners.plain` is set. When
+`spec.kafka.authorization` is enabled, use a user whose permissions cover the command, such as
+`Describe` on the cluster and topics for `kafka-topics.sh --describe`.
 
 Point `--bootstrap-server` at the **external** address to exercise the out-of-cluster path,
 including TLS hostname verification, exactly as an outside client would.

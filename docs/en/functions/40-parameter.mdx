@@ -17,10 +17,10 @@ Not all Kafka broker parameters take effect dynamically. Modifying any parameter
 
 ## Forbidden Parameters
 
-Strimzi `0.51.0` blocks broker parameters managed directly by the Operator. Entries matching these prefixes are ignored or rejected:
+Strimzi `0.51.0` blocks broker parameters managed directly by the Operator. On the CR path, the Strimzi Cluster Operator ignores entries matching these prefixes and logs a warning; the Web Console blocks them as **Unsupported parameter**:
 
-- **Blocked prefixes**: `listeners`, `advertised.`, `broker.`, `listener.`, `host.name`, `port`, `inter.broker.listener.name`, `sasl.`, `ssl.`, `security.`, `password.`, `log.dir`, `authorizer.`, `super.user`, `node.id`, `process.roles`, `controller.`, `metadata.log.dir`, `zookeeper.connect`, `zookeeper.set.acl`, `zookeeper.ssl`, `zookeeper.clientCnxnSocket`, `zookeeper.metadata.migration.enable`, `cruise.control.metrics.topic`, `cruise.control.metrics.reporter.bootstrap.servers`, `client.quota.callback.static.*`, `prometheus.metrics.reporter.`
-- **Allowed exceptions**: `sasl.server.max.receive.size`, `ssl.cipher.suites`, `ssl.protocol`, `ssl.enabled.protocols`, `ssl.secure.random.implementation`, `broker.session.timeout.ms`, `broker.heartbeat.interval.ms`, `controller.socket.timeout.ms`, `controller.quorum.election.backoff.max.ms`, `controller.quorum.election.timeout.ms`, `controller.quorum.fetch.timeout.ms`, and per-listener options `connections.max.reauth.ms`, `max.connections`, `max.connection.creation.rate`.
+- **Blocked prefixes**: `listeners`, `advertised.`, `broker.`, `listener.`, `host.name`, `port`, `inter.broker.listener.name`, `sasl.`, `ssl.`, `security.`, `password.`, `log.dir`, `authorizer.`, `super.user`, `node.id`, `process.roles`, `controller.`, `metadata.log.dir`, `zookeeper.connect`, `zookeeper.set.acl`, `zookeeper.ssl`, `zookeeper.clientCnxnSocket`, `zookeeper.metadata.migration.enable`, `cruise.control.metrics.topic`, `cruise.control.metrics.reporter.bootstrap.servers`, `client.quota.callback.static.kafka.admin.`, `client.quota.callback.static.produce`, `client.quota.callback.static.fetch`, `client.quota.callback.static.storage.per.volume.limit.min.available.`, `client.quota.callback.static.excluded.principal.name.list`, `prometheus.metrics.reporter.`
+- **Allowed exceptions**: `sasl.server.max.receive.size`, `ssl.cipher.suites`, `ssl.protocol`, `ssl.enabled.protocols`, `ssl.secure.random.implementation`, `broker.session.timeout.ms`, `broker.heartbeat.interval.ms`, `controller.socket.timeout.ms`, `controller.quorum.election.backoff.max.ms`, `controller.quorum.election.timeout.ms`, `controller.quorum.fetch.timeout.ms`, and the per-listener options `connections.max.reauth.ms`, `max.connections`, and `max.connection.creation.rate` in the form `listener.name.<listener>-<port>.<option>` (for example, `listener.name.external-9094.max.connections`).
 
 ## Update Parameters
 
@@ -41,27 +41,31 @@ Strimzi `0.51.0` blocks broker parameters managed directly by the Operator. Entr
       --patch='{"spec":{"config":{"log.retention.ms":null}}}'
     ```
 
-    Verify that the instance converges back to `Active` and inspect active dynamic broker configs:
+    Verify that the instance converges back to `Active` and inspect the configuration a broker is running with (`<node-id>` is the number at the end of the broker Pod name). The command uses the `plain` listener (`9092`), which exists only if it is enabled; when the listener requires authentication, add `--command-config /tmp/client.properties` as in [Testing from inside the cluster](../how_to/40-config.mdx#testing-from-inside-the-cluster):
 
     ```bash
     kubectl -n <namespace> get rdskafka <instance> -o jsonpath='{.status.phase}{"\n"}'
-    kubectl -n <namespace> exec <instance>-broker-<suffix>-0 -c kafka -- \
+    kubectl -n <namespace> exec <instance>-broker-<suffix>-<node-id> -c kafka -- \
       /opt/kafka/bin/kafka-configs.sh --bootstrap-server localhost:9092 \
-      --describe --entity-type brokers --entity-default
+      --describe --entity-type brokers --entity-name <node-id> --all
     ```
   </Tab>
   <Tab label="Web Console">
     1. Navigate to **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name***.
     2. Open the **Parameters** tab.
     3. Click **Update Parameters** (or **Export** to download `<instance>.properties`).
-    4. Edit parameter values—or use **Import from Template** / **Import from File** / **Batch Import**—and review the confirmation dialog, which indicates whether changes support **Hot Update** or require **Update & Restart**.
-    5. Click **Update** (or **Update & Restart**).
+    4. Edit parameter values, or click **Batch Import** (paste `key=value` lines, or use **Import from File** with a `.properties` file; select **Overwrite all parameters after import** to replace the whole list instead of merging). The **Update Strategy** column shows **Hot Update**, **Restart Update**, or **Not Updatable** for each parameter.
+    5. The confirmation dialog states whether all changes are hot updates (button **Update**) or the instance will restart (button **Update & Restart**). If a **Not Updatable** parameter was changed, the dialog blocks the update.
+
+    If the instance shows the **Minor version upgrade notice**, saving parameters from the Web Console also upgrades the instance. Use the CLI patch to change parameters without upgrading. Parameter templates are applied only when an instance is created; see [Create Instance](./10-create-instance.mdx).
   </Tab>
 </Tabs>
 
 ## Parameter Support Description \{#parameter-support-description}
 
-The table below lists commonly tuned broker parameters verified against the **Kafka `4.2` / Strimzi `0.51.0`** configuration model. Removing a key resets it to Kafka's default value.
+The table below lists commonly tuned broker parameters verified against the **Kafka `4.2` / Strimzi `0.51.0`** configuration model. Removing a key resets it to Kafka's default value. Defaults on Kafka `3.8.1` instances differ for `num.recovery.threads.per.data.dir` (`1`) and `log.message.timestamp.after.max.ms` (unlimited). In the Web Console, **Dynamic** corresponds to **Hot Update** and **Restart Required** to **Restart Update**.
+
+`default.replication.factor`, `offsets.topic.replication.factor`, `transaction.state.log.replication.factor`, and `transaction.state.log.min.isr` must not exceed the number of brokers; otherwise the instance goes to `Failed` until the value is corrected or removed.
 
 | Parameter | Type | Update Strategy | Default | Valid Range / Values | Description |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -74,7 +78,7 @@ The table below lists commonly tuned broker parameters verified against the **Ka
 | `leader.imbalance.check.interval.seconds` | long | Restart Required | `300` | `[1,...]` | Interval in seconds between controller leader-balance checks. |
 | `log.cleanup.policy` | list | Dynamic | `delete` | `delete`, `compact`, `delete,compact` | Default retention cleanup policy for segments beyond retention limits. |
 | `log.flush.interval.messages` | long | Dynamic | `9223372036854775807` | `[1,...]` | Number of messages accumulated before forcing an explicit `fsync`. Leave at default to rely on replication and OS page cache. |
-| `log.message.timestamp.after.max.ms` | long | Dynamic | `3600000` (1h) | `[0,...]` | Maximum difference allowed when a message's `CreateTime` is ahead of broker wall-clock time. Raised in Kafka 4.0 from unlimited to **1 hour**; increase if producers embed future application timestamps. |
+| `log.message.timestamp.after.max.ms` | long | Dynamic | `3600000` (1h) | `[0,...]` | Maximum difference allowed when a message's `CreateTime` is ahead of broker wall-clock time. Lowered in Kafka 4.0 from unlimited to **1 hour**; increase if producers embed future application timestamps. |
 | `log.retention.bytes` | long | Dynamic | `-1` | `[-1,...]` | Maximum size in bytes retained **per partition** before old segments are deleted (`-1` means unlimited). Useful as an emergency disk guard. |
 | `log.retention.hours` | int | Restart Required | `168` | `[-1,...]` | Retention period in hours (tertiary to `log.retention.ms`). Prefer `log.retention.ms` to avoid rolling restarts. |
 | `log.retention.ms` | long | Dynamic | `604800000` (7d) | `[-1,...]` | Retention period in milliseconds. Takes precedence over `log.retention.hours` and applies dynamically without restarting brokers. |
@@ -87,7 +91,7 @@ The table below lists commonly tuned broker parameters verified against the **Ka
 | `num.io.threads` | int | Dynamic | `8` | `[1,...]` | Threads handling request processing and disk I/O. |
 | `num.network.threads` | int | Dynamic | `3` | `[1,...]` | Threads reading/writing network sockets. |
 | `num.partitions` | int | Restart Required | `1` | `[1,...]` | Default partition count for auto-created topics. |
-| `num.recovery.threads.per.data.dir` | int | Dynamic | `1` | `[1,...]` | Threads per data directory used for log recovery at startup and flushing at shutdown. |
+| `num.recovery.threads.per.data.dir` | int | Dynamic | `2` | `[1,...]` | Threads per data directory used for log recovery at startup and flushing at shutdown. |
 | `num.replica.fetchers` | int | Dynamic | `1` | `[1,...]` | Fetcher threads replicating data from leader brokers. Increasing can improve follower replication throughput on high-bandwidth clusters. |
 | `offsets.commit.timeout.ms` | int | Restart Required | `5000` | `[1,...]` | Timeout waiting for offset commit replication to `__consumer_offsets`. |
 | `offsets.retention.minutes` | int | Restart Required | `10080` (7d) | `[1,...]` | Retention time for committed offsets after a consumer group becomes empty. |

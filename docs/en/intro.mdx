@@ -28,14 +28,14 @@ Starting with Kafka 4.x, Apache Kafka runs exclusively in **KRaft mode**, replac
 | **Network Exposure** | In-cluster ClusterIP (`plain` :9092, `tls` :9093) and out-of-cluster `external` (:9094) via NodePort (with optional pinned ports and `advertisedHost`/`alternativeNames`) or LoadBalancer; IPv4 and IPv6 support. |
 | **Topic and Consumer Operations** | Declarative `RdsTopic` lifecycle, topic import/synchronization, partition expansion, replica reassignment, and Consumer Group offset/lag inspection via `kafka-apiserver`. |
 | **Cross-Cluster Replication** | MirrorMaker 2 (`RdsMirrorMaker2`) for replicating topics and consumer group offsets between Kafka clusters. |
-| **Observability** | Built-in JMX Exporter, upgraded Kafka Exporter (with KIP-848 consumer protocol support), Prometheus `ServiceMonitor`, and pre-built Grafana dashboards for Broker overview and KRaft controller quorum. |
+| **Observability** | Built-in JMX Exporter, upgraded Kafka Exporter (with KIP-848 consumer protocol support), Prometheus `ServiceMonitor`, and pre-built dashboards for the broker overview, KRaft controller quorum, topics, and MirrorMaker 2. |
 | **Lifecycle Policy** | Starting with `v4.4.0`, each minor release receives **1 year of Active (Full) Support** followed by **1 year of Maintenance Support**. See [Lifecycle Policy](./lifecycle_policy.mdx). |
 
 ### Documentation Structure
 
 - **Overview, [Architecture](./architecture.mdx), [Install](./installation.mdx), [Upgrade](./upgrade.mdx), and [Lifecycle Policy](./lifecycle_policy.mdx)**: Product concepts, deployment topology selection, installation, operator upgrades, and support lifecycle.
 - **[Guides](./functions/index.mdx)**: Day-to-day product operations aligned across both **CLI** and **Web Console**.
-- **[How To](./how_to/index.mdx)**: End-to-end engineering workflows beyond single console actions (client integration, TLS hostname verification, broker scaling and rebalancing, instance upgrades, KRaft migration, and certificate lifecycle).
+- **[How To](./how_to/index.mdx)**: End-to-end engineering workflows beyond single console actions (client integration, TLS hostname verification, broker scaling and rebalancing, instance upgrades, KRaft migration, certificate lifecycle, Kafka Connect, and Kafka Bridge).
 - **[Troubleshooting](./trouble_shooting/index.mdx)**: Symptom-driven diagnosis and recovery procedures for production incidents.
 - **[API Reference](./apis/index.mdx)**: Complete OpenAPI schemas for `RdsKafka`, `RdsTopic`, `RdsKafkaUser`, and `RdsMirrorMaker2`.
 

@@ -11,11 +11,18 @@ title: Scaling, Sizing, and Partition Rebalancing
 
 Changing CPU, memory, storage, or replica counts on an `RdsKafka` resource is covered in [Update Instance](../functions/50-update-instance.mdx). This guide covers the engineering practices **around** scaling that the Operator does not automate: JVM vs. OS Page Cache sizing, rebalancing partitions after adding brokers, safely draining brokers before scale-in, and expanding storage cleanly.
 
+<Directive type="note" title="Scaling Applies a Pending Instance Upgrade">
+If the instance has a pending upgrade (Manual policy, with the `middleware.upgrade.crVersion` annotation present), any update to its spec, including scaling or storage expansion, also upgrades it to the current Operator bundle and rolls its Pods. See [Upgrade a Kafka Instance](./30-upgrade.mdx).
+</Directive>
+
+Only brokers can be scaled. Do not change `spec.controller.replicas` on a running instance: changing the KRaft controller quorum membership is not supported, and the Web Console shows the controller count read-only. In a combined cluster, `spec.controller.replicas` is the number of shared Controller + Broker nodes and `spec.replicas` adds broker-only nodes.
+
 ## Sizing: JVM Heap vs. OS Page Cache \{#sizing-memory}
 
 Kafka relies heavily on the Linux OS Page Cache for sequential writes and zero-copy consumer reads. Giving too much container memory to the JVM heap starves the page cache and risks container OOM kills.
 
-- **Operator default**: When `spec.kafka.jvmOptions` (or `spec.controller.jvmOptions`) is omitted, `kafka-manager` sets `-Xms` and `-Xmx` to **25% of the container memory limit**, leaving **75% for the OS Page Cache** and off-heap buffers.
+- **Operator default**: When `spec.kafka.jvmOptions` (or `spec.controller.jvmOptions`) is omitted, `kafka-manager` sets `-Xms` and `-Xmx` to **25% of the container memory limit**, leaving **75% for the OS Page Cache** and off-heap buffers. Without a memory limit, no heap size is set.
+- **Controllers follow the brokers unless sized separately**: `spec.resources` sizes the brokers and `spec.controller.resources` the controllers. When `spec.controller.resources` is omitted, the controllers inherit `spec.resources` (and its 25% heap), so the example below also resizes them.
 - **Recommended ceiling**: Keep JVM heap between `2 GiB` and `6–8 GiB` on production brokers even on large-memory nodes (`16–32 GiB+` container memory), so the remainder accelerates page-cache reads.
 - **Uniform broker sizing**: Keep CPU, memory, and PVC size identical across all brokers. Uneven broker sizes lead to disk exhaustion on smaller brokers unless partitions are manually weighted.
 
@@ -47,7 +54,7 @@ spec:
 ## Scaling Out Brokers and Rebalancing Partitions \{#scale-out}
 
 <Directive type="warning" title="New Brokers Receive Zero Existing Partitions Automatically">
-Increasing `spec.replicas` provisions new broker Pods and PVCs, but **existing topic partitions stay on the original brokers** (Cruise Control automatic rebalancing is not enabled by default). Only newly created topics (or newly added partitions) are placed on the new brokers unless you explicitly reassign existing partitions.
+Increasing `spec.replicas` provisions new broker Pods and PVCs, but **existing topic partitions stay on the original brokers**. Cruise Control is not available on `RdsKafka` instances, so no tool moves data for you and `KafkaRebalance` resources are rejected. Only newly created topics (or newly added partitions) are placed on the new brokers unless you explicitly reassign existing partitions.
 </Directive>
 
 ### Step 1: Check Prerequisites
@@ -63,14 +70,16 @@ Increase `spec.replicas` via [Update Instance](../functions/50-update-instance.m
 kubectl -n <namespace> get kafkanodepool,pods -l strimzi.io/cluster=<instance>
 ```
 
-Note the new broker node IDs from `KafkaNodePool` (for example, adding a 4th broker to a 3-broker + 3-controller cluster assigns node ID `6` or `3` depending on pool allocation—always inspect `status.nodeIds`).
+Note the new broker node IDs from `KafkaNodePool`. A broker added later takes the next unused ID after all existing nodes: in a 3-broker + 3-controller instance the brokers are `0`–`2` and the controllers `3`–`5`, so a 4th broker gets node ID `6`. Always confirm with `status.nodeIds`.
+
+With a TLS `external` listener whose address synchronization is on (the default for LoadBalancer), adding a broker also adds its address to the broker certificates, and the existing brokers roll once more.
 
 ### Step 3: Rebalance Existing Partitions onto the New Broker(s)
 
 Choose the method that fits your scale:
 
 - **For individual topics**: Use [Topic Management — Reassign Partition Replicas](../functions/30-topic.mdx#reassign-partition-replicas-manage-partition) (Web Console **Manage Partition** or `kafka-apiserver` `PartitionReassignment`).
-- **For bulk topics with replication throttling (recommended for large production topics)**: Use `kafka-reassign-partitions.sh` inside a broker Pod (or from an admin container) with `--throttle` to avoid saturating production network and disk bandwidth:
+- **For bulk topics with replication throttling (recommended for large production topics)**: Use `kafka-reassign-partitions.sh` inside a broker Pod (or from an admin container) with `--throttle` to avoid saturating production network and disk bandwidth. Inside a broker Pod the root filesystem is read-only: write the JSON and `client.properties` files under `/tmp/` and call the tools by their full path (`/opt/kafka/bin/kafka-reassign-partitions.sh`); see [Testing from inside the cluster](./40-config.mdx#testing-from-inside-the-cluster).
 
   ```bash
   # 1. Create a list of topics to move
@@ -108,7 +117,7 @@ Running `--verify` once all reassignments have completed automatically clears th
 
 ## Scaling In Brokers Safely \{#scale-in}
 
-Never reduce `spec.replicas` while the broker(s) being removed still host partition replicas—Strimzi blocks or stalls scale-in if replicas remain on removed brokers, or partitions can lose redundancy.
+Never reduce `spec.replicas` while the broker(s) being removed still host partition replicas. If a broker being removed still holds replicas, Strimzi reverts the scale-down and adds the warning condition `ScaleDownPreventionCheck`, while the instance still shows `Active`. Scale-in is done with the CLI or YAML: the Web Console does not allow reducing the broker count.
 
 1. **Identify the broker ID(s) to remove**: Scaling down removes the highest node ID(s) in the broker `KafkaNodePool`. Verify `status.nodeIds`:
    ```bash
@@ -122,7 +131,7 @@ Never reduce `spec.replicas` while the broker(s) being removed still host partit
      --broker-list <retiring-broker-id> --describe
    ```
    Confirm every topic/partition list is empty on that broker.
-4. **Decrease `spec.replicas`** via [Update Instance](../functions/50-update-instance.mdx) and verify remaining brokers stay `Active` with zero under-replicated partitions.
+4. **Decrease `spec.replicas`** via [Update Instance](../functions/50-update-instance.mdx). Check `kubectl -n <namespace> get rdskafka <instance> -o jsonpath='{.status.conditions}'` for a `ScaleDownPreventionCheck` warning; once the broker is empty, the scale-down completes at the next reconciliation (within about 2 minutes). Confirm the Pod count, `status.nodes`, and zero under-replicated partitions.
 5. **Clean up unused PVCs** if `deleteClaim: false` left the retiring broker's PVC behind.
 
 ## Expanding Storage Capacity \{#storage-expansion}
@@ -135,9 +144,11 @@ Never reduce `spec.replicas` while the broker(s) being removed still host partit
 3. Verify both the Kubernetes PVC capacity and the mounted filesystem size inside each broker Pod:
    ```bash
    kubectl -n <namespace> get pvc -l strimzi.io/cluster=<instance>,strimzi.io/kind=Kafka
-   kubectl -n <namespace> exec <instance>-broker-<suffix>-0 -c kafka -- df -h /var/lib/kafka
+   kubectl -n <namespace> exec <instance>-broker-<suffix>-0 -c kafka -- sh -c 'df -h /var/lib/kafka/data*'
    ```
 
+   If the capacity does not change, check the warning conditions in `kubectl -n <namespace> get rdskafka <instance> -o jsonpath='{.status.conditions}'`: `PvcResizingWarning` means the `StorageClass` does not allow expansion, and `KafkaStorage` means a shrink was requested and ignored. When the volume driver needs a file system resize, Strimzi restarts the affected Pod.
+
 <Directive type="warning" title="Storage Cannot Be Shrunk">
-Kubernetes does not support reducing PVC capacity. If a cluster is severely over-provisioned on disk, provision a new instance with the desired disk size and migrate data with [Data Synchronization](../functions/100-data-sync/10-setup.mdx).
+PVC capacity cannot be reduced: the Strimzi Cluster Operator ignores a smaller size and reports the `KafkaStorage` warning. If a cluster is severely over-provisioned on disk, provision a new instance with the desired disk size and migrate data with [Data Synchronization](../functions/100-data-sync/10-setup.mdx).
 </Directive>

@@ -12,7 +12,9 @@ title: Update Instance
 Modify an existing `RdsKafka` instance's node specifications, replica counts, storage capacity, access listeners, or patch upgrade policy through CLI or Web Console.
 
 <Directive type="warning" title="Rolling Restart Impact">
-Changing CPU/memory specifications, JVM options, or listener configurations triggers a **sequential rolling restart** of the affected Pods. Expanding PVC storage or adding broker replicas does not restart existing Pods, though scaling brokers requires manual partition reassignment afterward to rebalance existing data. See [Scaling, Sizing, and Rebalancing](../how_to/10-spec-scaling.mdx) before resizing a production cluster.
+Changing CPU/memory specifications, JVM options, or listener configurations triggers a **sequential rolling restart** of the affected Pods. Expanding PVC storage restarts a Pod only when the storage driver needs it to finish the file system resize. Adding broker replicas does not restart existing Pods by itself, but with a TLS `external` listener whose address synchronization is on (the default for LoadBalancer), the new broker's address is added to the broker certificates and the existing brokers roll once more. Scaling brokers requires manual partition reassignment afterward to rebalance existing data. See [Scaling, Sizing, and Rebalancing](../how_to/10-spec-scaling.mdx) before resizing a production cluster.
+
+If the instance uses the Manual minor version upgrade policy and an upgrade is pending, any change on this page also upgrades the instance and rolls its Pods; see [Configure Minor Version Upgrade Policy](#configure-minor-version-upgrade-policy).
 </Directive>
 
 ## Update Node Specifications and Replicas
@@ -34,10 +36,14 @@ Changing CPU/memory specifications, JVM options, or listener configurations trig
     }'
     ```
 
+    If `spec.controller.resources` is not set, the controllers use `spec.resources`, so changing it also rolls the controllers. In Combined mode, `spec.replicas` and `spec.resources` apply only to the additional broker-only nodes.
+
+    To scale in, first move all partitions off the highest-numbered brokers ([Scaling In Brokers Safely](../how_to/10-spec-scaling.mdx#scale-in)). Otherwise the Strimzi Cluster Operator reverts the change: the instance stays `Active`, and `kubectl -n <namespace> get rdskafka <instance> -o jsonpath='{.status.conditions}'` shows a `ScaleDownPreventionCheck` warning.
+
     **Update KRaft controller (or shared node) specifications (`spec.controller`):**
 
     ```bash
-    # Example: update controller memory to 4Gi (keep controller replicas odd: 3 or 5)
+    # Example: update controller memory to 4Gi. Changing the number of controller nodes is not supported.
     kubectl -n <namespace> patch rdskafka <instance> --type=merge --patch='{
       "spec": {
         "controller": {
@@ -53,7 +59,8 @@ Changing CPU/memory specifications, JVM options, or listener configurations trig
     **Wait for the instance and NodePools to converge:**
 
     ```bash
-    kubectl -n <namespace> get rdskafka <instance> -w
+    kubectl -n <namespace> get rdskafka <instance> -w \
+      -o custom-columns="NAME:.metadata.name,PHASE:.status.phase,REASON:.status.reason"
     kubectl -n <namespace> get kafkanodepool,pods -l strimzi.io/cluster=<instance>
     ```
   </Tab>
@@ -61,13 +68,13 @@ Changing CPU/memory specifications, JVM options, or listener configurations trig
     1. Navigate to **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name***.
     2. Under the **Detail Info** tab, click **Update Specification** above the topology view.
     3. Select the target tab (**Broker Nodes** / **Controller Nodes** for Dedicated mode, or **Controller + Broker Shared Node** / **More Broker Node** for Combined mode).
-    4. Adjust **Replicas** and **Node Requirements** (CPU and memory) and click **Update**.
+    4. On **Broker Nodes** (or **More Broker Node**), raise **Brokers** (up to 30) and adjust CPU and memory; on **Controller Nodes** and shared nodes only CPU and memory can change. Click **Update**. The Web Console cannot reduce the broker count or change the controller count; scale in with the CLI.
   </Tab>
 </Tabs>
 
 ## Expand Storage Capacity \{#expand-storage-capacity}
 
-Online storage expansion requires a `StorageClass` with `allowVolumeExpansion: true`. Storage capacity **can only increase**—Kubernetes rejects attempts to shrink PVC sizes.
+Online storage expansion requires a `StorageClass` with `allowVolumeExpansion: true`. Storage capacity **can only increase**. In the CLI, Strimzi ignores a smaller size and reports a `KafkaStorage` warning condition, and a `StorageClass` without `allowVolumeExpansion: true` produces a `PvcResizingWarning`; in both cases the instance stays `Active` while `spec.storage.size` and the PVC size differ. In Combined mode, expand the shared nodes through `spec.controller.storage.size`; `spec.storage.size` affects only additional broker-only nodes.
 
 <Tabs>
   <Tab label="CLI">
@@ -92,8 +99,8 @@ Online storage expansion requires a `StorageClass` with `allowVolumeExpansion: t
   </Tab>
   <Tab label="Web Console">
     1. Navigate to **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name***.
-    2. Under **Detail Info**, click **Expand Storage** (or **Update Specification**) and set **New Capacity** (or **Controller Nodes New Capacity** / **Shared Nodes New Capacity**).
-    3. Click **Update** and wait until the status changes from **Expanding** back to **Running**.
+    2. Under **Detail Info**, click **Update Specification**. In the **Expand Storage** section of the node tab, set **New Capacity** (or **Controller Nodes New Capacity** / **Shared Nodes New Capacity**). The fields cannot go below the current size and are disabled when the `StorageClass` does not allow expansion.
+    3. Click **Update**. The capacity shows **Expanding** in the topology until the volume resize finishes, and the instance returns to **Running**.
   </Tab>
 </Tabs>
 
@@ -105,9 +112,11 @@ Modifying listeners or authentication methods restarts broker Pods. See [Configu
   <Tab label="CLI">
     ```bash
     # Example: enable external LoadBalancer access with TLS + SCRAM-SHA-512
+    # (authorization "simple" is required before any RdsKafkaUser permission takes effect)
     kubectl -n <namespace> patch rdskafka <instance> --type=merge --patch='{
       "spec": {
         "kafka": {
+          "authorization": {"type": "simple"},
           "listeners": {
             "tls": {"authentication": {"type": "scram-sha-512"}},
             "external": {
@@ -123,15 +132,21 @@ Modifying listeners or authentication methods restarts broker Pods. See [Configu
   </Tab>
   <Tab label="Web Console">
     1. Navigate to **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name***.
-    2. Click **Actions** > **Update** (or open the **Access Method** tab and edit the exposure settings).
-    3. Update **Access within the Cluster**, **Access from outside the Cluster** (**NodePort** or **LoadBalancer**), **Link encryption**, and **Authentication Method**.
+    2. To change **Access from outside the Cluster** between not enabled, **NodePort**, and **LoadBalancer**, open the **Access Method** tab and click **Update Access Method** (available while the instance is `Active`). **Actions** > **Update** edits the other listener settings but shows the external access type read-only.
+    3. Update **Access within the Cluster**, **Access from outside the Cluster**, **Link encryption**, and **Authentication Method**.
     4. Click **Update** and wait for the rolling restart to complete.
+
+    Saving access settings in the Web Console rebuilds `spec.kafka.listeners` and drops settings that only YAML can set, such as `autoConfigAlternativeNames` and `overrides.bootstrap`; see [Configuring Access](../how_to/20-connect.mdx#making-tls-hostname-verification-work).
   </Tab>
 </Tabs>
 
-## Configure Minor Version Upgrade Policy
+## Configure Minor Version Upgrade Policy \{#configure-minor-version-upgrade-policy}
 
 Control whether an instance automatically adopts new Operator component patches (`crVersion`) after the Operator is upgraded.
+
+- **Defaults**: instances created in the Web Console use **Manual**; instances created with the CLI that omit `spec.upgradeOption` use **Automatic**.
+- **Manual**: a pending upgrade is applied by **Upgrade now**, or together with the next change you make to the instance (including a CLI spec change).
+- **Automatic**: switching an instance with a pending upgrade to **Automatic** applies that upgrade right away, with a rolling restart.
 
 <Tabs>
   <Tab label="CLI">

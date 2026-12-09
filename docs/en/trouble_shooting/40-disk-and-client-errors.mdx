@@ -22,16 +22,19 @@ Manually running `rm` on `.log`, `.index`, or `.timeindex` files inside a broker
 ### Step 1: Inspect Disk Usage Across All Brokers
 
 ```bash
-# Check mounted PVC usage inside each broker Pod
+# Check mounted PVC usage inside each broker Pod (the data volume is mounted under /var/lib/kafka/data)
 for pod in $(kubectl -n <namespace> get pods -l strimzi.io/cluster=<instance>,strimzi.io/broker-role=true -o name); do
   echo "=== $pod ==="
-  kubectl -n <namespace> exec "$pod" -c kafka -- df -h /var/lib/kafka
+  kubectl -n <namespace> exec "$pod" -c kafka -- sh -c 'df -h /var/lib/kafka/data*'
 done
 
 # Inspect per-partition disk size via kafka-log-dirs.sh (inside a healthy broker Pod)
-kubectl -n <namespace> exec <instance>-broker-<suffix>-0 -c kafka -- \
+POD=$(kubectl -n <namespace> get pods -l strimzi.io/cluster=<instance>,strimzi.io/broker-role=true -o name | head -n1)
+kubectl -n <namespace> exec "$POD" -c kafka -- \
   /opt/kafka/bin/kafka-log-dirs.sh --bootstrap-server <instance>-kafka-bootstrap:9092 --describe
 ```
+
+`kafka-log-dirs.sh` uses the `plain` listener (`9092`), which exists only if `spec.kafka.listeners.plain` is set; otherwise use `9093`. When authentication or authorization is enabled, add `--command-config /tmp/client.properties` prepared as in [Testing from inside the cluster](../how_to/40-config.mdx#testing-from-inside-the-cluster).
 
 Determine whether:
 - **All brokers are filling evenly** (overall retention too long or PVC undersized), or
@@ -41,7 +44,7 @@ Determine whether:
 
 Because **`log.retention.ms`** and **`log.retention.bytes`** are **Dynamic** broker configs (unlike `log.retention.hours`, which triggers a rolling restart!), you can reclaim space immediately without restarting healthy brokers:
 
-**Option A — Shorten retention on the single largest topic first (smallest blast radius):**
+**Option A — Shorten retention on the single largest topic first (smallest blast radius, and the only option that works for topics created in the Web Console, which always set their own `retention.ms`):**
 
 ```bash
 # Reduce retention to 24 hours (86400000 ms) or cap partition size to 5 GiB on one RdsTopic
@@ -57,13 +60,15 @@ kubectl -n <namespace> patch rdskafka <instance> --type=merge \
   --patch='{"spec":{"config":{"log.retention.ms":"172800000"}}}'
 ```
 
+This applies only to topics without their own `retention.ms`. On an instance whose minor version upgrade is still pending under the Manual policy, any `RdsKafka` spec change also applies that upgrade and rolls the Pods; prefer Option A there.
+
 <Directive type="note" title="Why Space May Not Drop Immediately">
 Kafka never deletes the **active (currently open)** log segment—it only deletes **closed** segments after `log.retention.check.interval.ms` (default 5 minutes) plus `log.segment.delete.delay.ms` (default 1 minute). If a low-traffic topic holds a single 1 GiB active segment, lower `log.segment.bytes` / `log.roll.ms` (both dynamic) or wait for segment roll.
 </Directive>
 
 ### Step 3: Permanent Remediation
 
-1. **Expand PVC capacity online**: If your `StorageClass` supports `allowVolumeExpansion: true`, increase `spec.storage.size` via [Update Instance](../functions/50-update-instance.mdx#expand-storage-capacity).
+1. **Expand PVC capacity online**: If your `StorageClass` supports `allowVolumeExpansion: true`, increase `spec.storage.size` (brokers) or `spec.controller.storage.size` (controllers, and the shared nodes in Combined mode) via [Update Instance](../functions/50-update-instance.mdx#expand-storage-capacity).
 2. **Rebalance skewed partitions**: Move large partitions off the overloaded broker onto brokers with free capacity ([Scaling, Sizing, and Rebalancing](../how_to/10-spec-scaling.mdx#scale-out)).
 3. **Enable compression**: Configure producer compression (`lz4` or `zstd`) with broker `compression.type: producer` to cut disk and network usage significantly.
 4. **Prevent future exhaustion**: Set both `log.retention.ms` and a per-partition `log.retention.bytes` ceiling, and configure the PVC available-space alert in [Monitoring and Alerts](../functions/75-monitor.mdx).
@@ -75,9 +80,9 @@ Kafka never deletes the **active (currently open)** log segment—it only delete
 | Client Error | Cause | Checks & Fix |
 | :--- | :--- | :--- |
 | `NotEnoughReplicasException` / `NotEnoughReplicasAfterAppendException` | Producer uses `acks=all` (default since Kafka 3.0), but the partition's live ISR count dropped below `min.insync.replicas`. | Inspect ISR via [Partitions, ISR, and KRaft Quorum](./20-partitions-and-isr.mdx). Restore failed/lagging brokers rather than lowering `min.insync.replicas`. For single-node dev instances, ensure `min.insync.replicas=1`. |
-| `RecordTooLargeException` | Record batch exceeds the broker, topic, or producer size ceiling (default ~1 MiB). | Raise all four coordinated limits together: broker `message.max.bytes` (or topic `max.message.bytes`), broker `replica.fetch.max.bytes`, producer `max.request.size`, and consumer `max.partition.fetch.bytes`. |
+| `RecordTooLargeException` | Record batch exceeds the broker, topic, or producer size ceiling (default ~1 MiB). | Raise all four coordinated limits together: the topic's `max.message.bytes` (set in `RdsTopic.spec.config`; a topic-level value, which every Web Console topic has, overrides the broker `message.max.bytes`), broker `replica.fetch.max.bytes`, producer `max.request.size`, and consumer `max.partition.fetch.bytes`. |
 | `InvalidTimestampException` | Producer sent a `CreateTime` timestamp outside the broker's allowed window. **Since Kafka 4.0, `log.message.timestamp.after.max.ms` defaults to 1 hour** (previously unlimited). | Synchronize client system clocks (NTP/chrony). If applications intentionally embed future application timestamps, raise `log.message.timestamp.after.max.ms` dynamically in [Parameter Configuration](../functions/40-parameter.mdx) or per topic. |
 | `TimeoutException: Expiring N record(s)` / `RequestTimedOut` | Broker overloaded, partition leader unavailable, or producer `delivery.timeout.ms` / `request.timeout.ms` too tight during a rolling restart. | Check broker CPU, disk I/O, `kafka_network_requestmetrics_requestqueuetimems`, and offline partitions. Ensure producer `delivery.timeout.ms` leaves enough margin for leader re-election during rolls. |
 | `OffsetOutOfRangeException` | Consumer requested an offset already deleted by log retention (or higher than log end offset). | Confirm consumer `auto.offset.reset` (`earliest` or `latest`), increase topic retention if consumers fall behind regularly, or reset offsets explicitly ([Consumer Group Management](../functions/35-consumer-group.mdx)). |
-| `UnsupportedVersionException` | Client library is older than Kafka `2.1` connecting to a Kafka `4.2.2` broker (KIP-896), or a transactional client hit mixed broker versions during a rolling upgrade. | Upgrade the client library to `kafka-clients >= 2.1` (Spring Boot `>= 2.2`), or verify the cluster targets `3.8.1` until legacy clients are upgraded. See [Upgrade a Kafka Instance](../how_to/30-upgrade.mdx). |
+| `UnsupportedVersionException` | Client library is older than Kafka `2.1` connecting to a Kafka `4.2.2` broker (KIP-896), or a transactional client hit mixed broker versions during a rolling upgrade. | Upgrade the client library to `kafka-clients >= 2.1` (Spring Boot `>= 2.2`), or serve legacy clients from an instance created with `spec.version: "3.8"` (an existing `4.2` instance cannot be moved back to `3.8`). See [Upgrade a Kafka Instance](../how_to/30-upgrade.mdx). |
 | `DisconnectException` / frequent disconnects | Idle connections closed (`connections.max.idle.ms`), broker restart, or firewall/load-balancer idle timeout shorter than client keepalive. | Enable TCP keepalive, keep `connections.max.idle.ms` shorter than intermediate firewall idle timeouts, and ensure clients list multiple bootstrap addresses. |

@@ -21,8 +21,11 @@ For extracting trust material and configuring client applications, see [Client C
 | `<instance>-cluster-ca` | Cluster CA private key | Matches CA cert | Strimzi Cluster Operator (internal signing) |
 | `<instance>-clients-ca-cert` | Clients CA public certificate (`ca.crt`) | 3650 days (10 years) | Brokers verifying mTLS clients |
 | `<instance>-clients-ca` | Clients CA private key | Matches CA cert | User Operator (signing mTLS user certs) |
-| `<instance>-broker-<hash>-<i>` | Individual broker server certificate | 365 days (auto-renewed) | Broker listeners (`tls`, `external`, `replication`) |
-| `<user>` (mTLS `RdsKafkaUser`) | Client certificate and private key (`user.crt`, `user.key`, `user.p12`) | 365 days (auto-renewed) | mTLS Kafka clients |
+| `<instance>-broker-<hash>-<i>` | Individual broker server certificate | 3650 days (signed with the Cluster CA validity; auto-renewed) | Broker listeners (`tls`, `external`, `replication`) |
+| `<instance>-controller-<hash>-<i>` | Individual controller server certificate | 3650 days (auto-renewed) | Controller quorum listener |
+| `<user>` (mTLS `RdsKafkaUser`) | Client certificate and private key (`user.crt`, `user.key`, `user.p12`) | 3650 days (signed with the Clients CA validity; auto-renewed) | mTLS Kafka clients |
+
+Certificates issued before the instance moved to the current Operator version keep their existing expiry until they are renewed. Instances created on `v4.1.x` or earlier and not yet upgraded keep all broker certificates in the Secret `<instance>-kafka-brokers`, under the key `<pod-name>.crt`.
 
 <Directive type="note" title="Automatic Renewal">
 Strimzi automatically renews leaf certificates and CA certificates before they expire (by default, during the final 30 days of validity). Broker certificate renewals trigger a sequential rolling restart of brokers; Cluster CA renewals preserve the existing key unless you explicitly force key replacement.
@@ -59,7 +62,7 @@ Strimzi supports two distinct CA rotation actions—understand the difference be
 | `strimzi.io/force-renew="true"` | `<instance>-cluster-ca-cert` or `<instance>-clients-ca-cert` | **No** (extends validity with same key) | Existing clients keep trusting the CA while migrating; distribute the new CA cert before the old cert expires. |
 | `strimzi.io/force-replace="true"` | `<instance>-cluster-ca` or `<instance>-clients-ca` | **Yes** (generates brand-new CA key & cert) | **Breaking if uncoordinated**: Strimzi re-signs all broker/user certs and rolls all pods. Clients must trust the new CA (`ca.crt` / `ca.p12`). |
 
-### Option 1: Renew CA Certificate Without Replacing the Key (Low Risk)
+### Option 1: Renew CA Certificate Without Replacing the Key (Rolling Restart, Clients Unaffected)
 
 ```bash
 # Renew Cluster CA certificate
@@ -69,7 +72,7 @@ kubectl -n <namespace> annotate secret <instance>-cluster-ca-cert strimzi.io/for
 kubectl -n <namespace> annotate secret <instance>-clients-ca-cert strimzi.io/force-renew="true"
 ```
 
-Strimzi extends the certificate validity, clears the annotation, and updates the Secret.
+At the next reconciliation (within about 2 minutes) Strimzi issues a new CA certificate with the same key and replaces `ca.crt`. For the Cluster CA it also regenerates the broker, controller, Entity Operator, and Kafka Exporter certificates and rolls those Pods; for the Clients CA the User Operator regenerates every mTLS user's certificate Secret. The annotation is then cleared.
 
 ### Option 2: Replace the CA Private Key (Security Incident / Full Rotation)
 
@@ -80,7 +83,12 @@ Replacing the Cluster CA private key triggers a rolling restart of all brokers, 
 ```bash
 # Replace Cluster CA private key and re-sign all server certificates
 kubectl -n <namespace> annotate secret <instance>-cluster-ca strimzi.io/force-replace="true"
+
+# Replace Clients CA private key and re-issue every mTLS user certificate
+kubectl -n <namespace> annotate secret <instance>-clients-ca strimzi.io/force-replace="true"
 ```
+
+During a Cluster CA key replacement, the old CA certificate stays in `<instance>-cluster-ca-cert` (as `ca-<expiry>.crt`, and in `ca.p12`) until it expires, so PKCS12 clients keep trusting both; clients that read only `ca.crt` must pick up the new file.
 
 Monitor the rolling update and verify the new CA generation (`strimzi.io/ca-cert-generation` annotation increases):
 

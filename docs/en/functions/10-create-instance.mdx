@@ -120,6 +120,10 @@ Dedicated mode separates the 3-node KRaft controller quorum from the broker pool
     <Directive type="note" title="Access and Security Options">
     The example enables TLS + SCRAM-SHA-512 with simple ACL authorization and a `loadbalancer` external listener. If your cluster does not have a LoadBalancer pool, use `type: nodeport`. For all listener, authentication, and NodePort TLS hostname verification options, see [Configuring Access and Finding Connection Addresses](../how_to/20-connect.mdx).
     </Directive>
+
+    <Directive type="note" title="Required and Optional Fields">
+    `spec.mode: KRaft`, `spec.controller`, and `spec.kafka.listeners` are required: without `mode: KRaft` the instance is not reconciled, and without `spec.controller` it goes to `Failed`. `spec.version` accepts `"4.2"` or `"3.8"` (or the exact offered patch, such as `"4.2.2"`); when omitted, new instances use `4.2`. `spec.controller.resources` is optional: when omitted, the controllers use `spec.resources`.
+    </Directive>
   </Tab>
   <Tab label="Web Console">
     1. In the left navigation bar, click **Alauda Data Services Streaming E1**.
@@ -129,13 +133,14 @@ Dedicated mode separates the 3-node KRaft controller quorum from the broker pool
 
        | Section | Field | Guidance |
        | :--- | :--- | :--- |
-       | **Basics** | **Name** / **Version** | Enter a Kubernetes-compliant name and choose `4.2` (default) or `3.8`. |
-       | **Architecture** | **Controller / Broker layout** | Dedicated (**Controller Nodes** + **Broker Nodes**) is selected by default for production. Click the toggle link if you want **Controller + Broker Shared Node** (Combined mode). |
-       | **Kafka Nodes** | **Brokers** / **Controller Nodes** | Use at least **3** brokers for HA. Controller node count must be an **odd number** (`3` recommended). |
-       | **Kafka Nodes** | **Node Requirements** / **StorageClass** | Size CPU, memory, and storage per node. The Operator allocates 25% of container memory to JVM heap by default, leaving 75% for OS Page Cache. |
-       | **Parameters** | **Parameter Template** | Choose a system or custom template. For custom templates, see <ExternalSiteLink name="acp" href="/appservice/unified-om/para-template-mgt/index" children="Parameter Template Management" />. |
-       | **Access Method** | **Listener Method** / **Authentication Method** | Enable **Link encryption** (TLS) and **SCRAM-SHA-512** or **TLS** authentication for production. For NodePort, you can optionally **Specify the host port** (ports cannot be swapped in one step on later updates). |
-       | **Scheduling Configuration** | **Node Labels** / **Pod Toleration** | Restrict placement to labeled or tainted nodes. At least as many matching nodes as `max(broker replicas, controller replicas)` are required. |
+       | **Basic Info** | **Name** / **Version** / **Architecture** | Name: at most 30 characters, starting with a lowercase letter and ending with a letter or number; only lowercase letters, numbers, and `-`. Choose version `4.2` (default) or `3.8`. **Architecture** offers the single option **KRaft Mode**. |
+       | **Parameters** | **Parameter Templates** | Choose a system or custom template; its parameters are copied into the instance once, so later edits to the template do not change the instance. For custom templates, see <ExternalSiteLink name="acp" href="/appservice/unified-om/para-template-mgt/index" children="Parameter Template Management" />. |
+       | **Kafka Nodes** | **Broker Nodes** / **Controller Nodes** | The form starts in the dedicated layout (**Broker Nodes** and **Controller Nodes** tabs). Click **click to switch to the Controller and Broker shared node configuration** for **Controller + Broker Shared Node** (Combined mode). The form requires at least **3** brokers (at most 30) and at least **3** controller nodes, and the controller count must be **odd**. |
+       | **Kafka Nodes** | CPU, memory, and **StorageClass** | Size CPU, memory, and storage per node. The controller nodes use the same **StorageClass** as the brokers (with the CLI the two can differ). The Operator allocates 25% of container memory to JVM heap by default, leaving 75% for OS Page Cache. |
+       | **Connection Configuration** | **Authentication**, **Access within the Cluster**, **Access from outside the Cluster** | Turn on **Authentication** and **Link encryption** for production; with link encryption on, choose **SCRAM-SHA-512** or **TLS** authentication. For NodePort you can tick **Specific host ports** (ports cannot be swapped in one step on later updates). |
+       | **Scheduling Configuration** | **Node Labels** / **Pod Toleration** | Restrict placement to labeled or tainted nodes. Dedicated mode needs at least `max(brokers, controllers)` matching nodes; Combined mode needs at least shared nodes plus additional broker-only nodes. |
+
+       Instances created in the Web Console use the Manual minor version upgrade policy (`spec.upgradeOption.autoUpgrade: false`); the CLI examples on this page omit `spec.upgradeOption`, which means Automatic. See [Update Instance](./50-update-instance.mdx).
 
     5. Click **Create**. Wait until the instance status changes to **Running** (`Active` in CLI).
   </Tab>
@@ -201,7 +206,7 @@ In Combined mode, each Pod serves both `controller` and `broker` roles, reducing
 ## Create Single-Node Kafka Instance \{#create-single-node-kafka-instance}
 
 <Directive type="warning" title="Development and Testing Only">
-A single-node Kafka instance provides no replication or failover. Because internal topics (`__consumer_offsets`, `__transaction_state`) default to a replication factor of `3`, you **must** override those replication parameters to `1` when deploying fewer than 3 brokers; otherwise consumers and transactions will fail to initialize.
+A single-node Kafka instance provides no replication or failover. Because internal topics (`__consumer_offsets`, `__transaction_state`) default to a replication factor of `3`, you **must** override those replication parameters to `1` when deploying fewer than 3 brokers; otherwise consumers and transactions will fail to initialize. If a parameter template sets any of these parameters above the broker count, the instance goes to `Failed` until the value is corrected.
 </Directive>
 
 <Tabs>
@@ -259,7 +264,7 @@ A single-node Kafka instance provides no replication or failover. Because intern
        | `transaction.state.log.replication.factor` | `1` | Replication factor for `__transaction_state` |
        | `transaction.state.log.min.isr` | `1` | Minimum in-sync replicas for `__transaction_state` |
 
-    3. Complete the remaining form fields, switch to **YAML** view if needed, and set the node count to `1` (`spec.controller.replicas: 1` with `roles: [controller, broker]` and `spec.replicas: 0`, or `spec.replicas: 1` and `spec.controller.replicas: 1` for dedicated 1+1).
+    3. Complete the remaining form fields. The form requires at least 3 nodes, so switch to the **YAML** view to set the node count to `1` (`spec.controller.replicas: 1` with `roles: [controller, broker]` and `spec.replicas: 0`, or `spec.replicas: 1` and `spec.controller.replicas: 1` for dedicated 1+1). On a cluster with fewer worker nodes than Kafka Pods, also set `podAntiAffinity: {}` under `spec.kafka.template.pod.affinity` and `spec.controller.template.pod.affinity` to drop the default one-Pod-per-host rule.
     4. Click **Create** and wait for the instance status to become **Running**.
   </Tab>
 </Tabs>
@@ -270,22 +275,26 @@ Check the `RdsKafka` resource, underlying `Kafka` / `KafkaNodePool` resources, a
 
 ```bash
 kubectl -n <namespace> get rdskafka -o custom-columns="NAME:.metadata.name,VERSION:.spec.version,MODE:.spec.mode,PHASE:.status.phase,REASON:.status.reason,CREATED:.metadata.creationTimestamp"
-kubectl -n <namespace> get kafka,kafkanodepool,pods -l strimzi.io/cluster=<instance>
+kubectl -n <namespace> get kafka <instance>
+kubectl -n <namespace> get kafkanodepool -l strimzi.io/cluster=<instance>
+kubectl -n <namespace> get pods -l strimzi.io/cluster=<instance>
 ```
 
-Expected output when healthy:
+Expected output when healthy (Pods omitted):
 
 ```console
 NAME       VERSION   MODE    PHASE    REASON   CREATED
 my-kafka   4.2       KRaft   Active   <none>   2026-12-02T03:27:52Z
 
-NAME                                READY   METADATA STATE   WARNINGS
-kafka.kafka.strimzi.io/my-kafka     True    KRaft            False
+NAME       READY   WARNINGS   KAFKA VERSION   METADATA VERSION
+my-kafka   True               4.2.2           4.2-IV1
 
-NAME                                               DESIRED REPLICAS   ROLES            NODEIDS
-kafkanodepool.kafka.strimzi.io/broker-9dd53e       3                  ["broker"]       [0,1,2]
-kafkanodepool.kafka.strimzi.io/controller-9dd53e   3                  ["controller"]   [3,4,5]
+NAME                DESIRED REPLICAS   ROLES            NODEIDS
+broker-0ae293       3                  ["broker"]       [0,1,2]
+controller-0ae293   3                  ["controller"]   [3,4,5]
 ```
+
+Node pool names end with the first six hexadecimal characters of the MD5 hash of the instance name, and Pods are named `<instance>-<pool>-<node ID>`, for example `my-kafka-broker-0ae293-0`.
 
 | `RdsKafka` Phase | Meaning |
 | :--- | :--- |
@@ -293,7 +302,8 @@ kafkanodepool.kafka.strimzi.io/controller-9dd53e   3                  ["controll
 | `Active` | All brokers, controllers, and supporting Pods are running and ready. |
 | `Updating` | A spec, configuration, listener, or version change is rolling out. |
 | `Restarting` | A manual rolling restart is in progress. |
-| `Failed` | Reconciliation failed; inspect `status.reason` and see [Instance Not Ready](../trouble_shooting/10-instance-not-ready.mdx). |
+| `Terminating` | The instance is being deleted. |
+| `Failed` | Reconciliation failed; inspect `status.reason` and the instance's events (`kubectl -n <namespace> describe rdskafka <instance>`), and see [Instance Not Ready](../trouble_shooting/10-instance-not-ready.mdx). Some reconcile errors appear only as `FailedReconcile` events, without changing the phase. |
 
 ## Next Steps
 

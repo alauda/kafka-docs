@@ -9,7 +9,7 @@ title: Logs
 
 # Logs
 
-Inspect real-time container logs for brokers, KRaft controllers, Entity Operator, Kafka Exporter, and the Operator control plane, or adjust Kafka broker Log4j2 log levels dynamically.
+Inspect real-time container logs for brokers, KRaft controllers, Entity Operator, Kafka Exporter, and the Operator control plane, or adjust Kafka and Entity Operator Log4j2 log levels without restarting Pods.
 
 ## View Instance Logs
 
@@ -35,7 +35,7 @@ Inspect real-time container logs for brokers, KRaft controllers, Entity Operator
     # Kafka Exporter logs
     kubectl -n <namespace> logs deploy/<instance>-kafka-exporter --since=30m
 
-    # Control-plane logs (Strimzi Cluster Operator and kafka-manager / kafka-apiserver)
+    # Control-plane logs (Strimzi Cluster Operator, and kafka-manager, which also serves kafka-apiserver)
     kubectl -n kafka-system logs deploy/strimzi-cluster-operator -c strimzi-cluster-operator --since=30m
     kubectl -n kafka-system logs deploy/strimzi-cluster-operator -c kafka-manager --since=30m
     ```
@@ -50,14 +50,16 @@ Inspect real-time container logs for brokers, KRaft controllers, Entity Operator
   <Tab label="Web Console">
     1. Navigate to **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name***.
     2. Open the **Realtime Log** tab.
-    3. Select the target Pod from the **Pods** selector (for example, a broker or controller Pod) and configure keyword or time filters.
-    4. Click **Search**, or click <span style={{display: 'inline-block'}}>![Export logs](../assets/44buttonexport.png)</span> to export the filtered logs.
+    3. Select a Pod (brokers, controllers, Entity Operator, and Kafka Exporter are listed) and a container (`kafka` by default). The tab shows the latest lines of that container (up to 1000 by default) and keeps updating; use the pause button to stop and resume updates.
+    4. Use the find box to locate a keyword in the loaded lines (finding pauses updates), or click <span style={{display: 'inline-block'}}>![Export logs](../assets/44buttonexport.png)</span> to download the container's current log as `<container>.log`.
+
+    The tab reads container logs directly from Kubernetes, so it works without a platform log component; it has no time-range filter. For older logs, use the platform's log query, if a log component is installed.
   </Tab>
 </Tabs>
 
-## Adjust Broker Log Levels Dynamically (CLI)
+## Adjust Log Levels Dynamically
 
-Kafka `4.2` and `3.8` support reloading broker Log4j2 levels without restarting broker Pods via `RdsKafka.spec.kafka.logging`:
+Brokers and controllers on both Kafka `4.2` and `3.8` use Log4j2. Set their levels in `RdsKafka.spec.kafka.logging`; you can also edit the same field in the YAML view of **Actions** > **Update**. The loggers you set are merged into the default configuration, which already defines `rootLogger` and the loggers `kafka`, `orgapachekafka`, `requestlogger`, `requestchannel`, `controller`, `logcleaner`, `statechange`, and `authorizer`:
 
 ```bash
 # Example: temporarily raise authorizer logging to DEBUG to diagnose ACL denials
@@ -67,14 +69,21 @@ kubectl -n <namespace> patch rdskafka <instance> --type=merge --patch='{
       "logging": {
         "type": "inline",
         "loggers": {
-          "kafka.root.logger.level": "INFO",
-          "log4j.logger.kafka.authorizer.logger": "DEBUG"
+          "rootLogger.level": "INFO",
+          "logger.authorizer.level": "DEBUG"
         }
       }
     }
   }
 }'
 ```
+
+- For a logger the default configuration does not define, set both its name and level, for example `"logger.replica.name": "kafka.server.ReplicaManager"` and `"logger.replica.level": "DEBUG"`.
+- The change reaches every broker and controller without a restart: the Strimzi Cluster Operator updates each node's configuration ConfigMap, and Log4j2 re-reads it every 30 seconds. Expect the new level within one to two minutes, depending on how quickly the kubelet refreshes the mounted ConfigMap.
+- Entity Operator logging uses the same format in `spec.entityOperator.topicOperator.logging` and `spec.entityOperator.userOperator.logging`, for example `"rootLogger.level": "DEBUG"` for the `topic-operator` or `user-operator` container.
+- The level stays in the `RdsKafka` and survives instance restarts. Remove `spec.kafka.logging`, or set the levels back, to return to the defaults.
+- On an instance with a pending upgrade (Manual upgrade policy), any `RdsKafka.spec` edit, including this one, starts the upgrade and rolls every Pod. See [Upgrade a Kafka Instance](../how_to/30-upgrade.mdx).
+- To raise the Strimzi Cluster Operator's own log level, set the `STRIMZI_LOG_LEVEL` environment variable of the `strimzi-cluster-operator` container in the operator's ClusterServiceVersion; the operator Pod restarts to apply it, and an operator upgrade replaces the ClusterServiceVersion.
 
 <Directive type="warning" title="Reset Debug Logging After Troubleshooting">
 Leaving `DEBUG` or `TRACE` logging enabled on high-throughput brokers degrades performance and inflates container log volume. Reset the logger to `INFO` or `WARN` once diagnosis is complete.

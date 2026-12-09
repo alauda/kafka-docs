@@ -35,14 +35,22 @@ kubectl -n <namespace> get rdskafka <instance> -o jsonpath='phase={.status.phase
 kubectl -n <namespace> get kafka <instance> -o jsonpath='{range .status.conditions[*]}{.type}={.status} ({.reason}): {.message}{"\n"}{end}'
 ```
 
-| Condition / Reason | Cause | Remediation |
+`.status.reason` is filled only while the phase is `Failed` and holds the message of the `Kafka` resource's `NotReady` condition; a Warning Event `ErrorKafkaStatus` on the `RdsKafka` carries the same text. Errors that `kafka-manager` hits while reconciling are Warning Events named `FailedReconcile` and leave `.status.phase` unchanged, so read the Events too:
+
+```bash
+kubectl -n <namespace> get events --field-selector involvedObject.kind=RdsKafka,involvedObject.name=<instance> --sort-by=.lastTimestamp
+```
+
+| Condition, Event, or Message | Cause | Remediation |
 | :--- | :--- | :--- |
-| `NotReady` (`RdsKafkaUpdatePending`) | Strimzi Cluster Operator is waiting for `kafka-manager` to write the matching controller-version annotation during an Operator upgrade. | Check `kafka-manager` container logs in `kafka-system`; verify both containers in `strimzi-cluster-operator` are Running on the same version. |
-| `Warning` / `FailedReconcile` on downgrade | Attempted to lower `spec.version` to an earlier Kafka minor (for example, `4.2` → `3.8`) whose metadata format is incompatible with the cluster's current KRaft `metadataVersion`. | Restore `spec.version` to the compatible version (`"4.2"`). Downgrading across Kafka minor versions is rejected by design. |
-| `this operator is not supported migration to KRaft` | Attempted to reconcile or migrate a ZooKeeper-mode cluster on `v4.2.x`–`v4.4.0`. | ZooKeeper-to-KRaft migration must be completed on `v4.1.x` before upgrading the Operator. See [Migrate Legacy Clusters](../how_to/50-migrate-to-kraft.mdx). |
-| External `LoadBalancer` Service stays `<pending>` | `listeners.external.type: loadbalancer` was requested on a cluster without a LoadBalancer controller or free IP pool. | Provision an external IP pool (for example, MetalLB) or switch `listeners.external.type` to `nodeport`. |
-| `RdsKafka` stuck in `Updating` after enabling `autoConfigAlternativeNames` | Known limitation when turning on `autoConfigAlternativeNames: true` on an already running instance. | Use explicit `overrides.bootstrap.alternativeNames` or `overrides.brokers[].advertisedHost`. See [Configuring Access](../how_to/20-connect.mdx#option-3-synchronize-node-addresses-automatically). |
-| `InvalidResourceException` | Unsupported Kafka version, invalid broker config key/value, or forbidden config prefix. | Fix `spec.version` (`"4.2"` or `"3.8"`) or remove invalid keys in `spec.config` (see [Parameter Configuration](../functions/40-parameter.mdx)). |
+| `NotReady` (`RdsKafkaUpdatePending`): `Waiting for RdsKafka controller <version> to update the Kafka spec` | During an Operator upgrade, the Strimzi Cluster Operator waits for `kafka-manager` to update the `Kafka` resource and record its version in the annotation `middleware.alauda.io/rdskafka-controller-version`. | Check that the `kafka-manager` container is Ready and that its logs and the `RdsKafka`'s `FailedReconcile` Events show no errors for this instance. |
+| `FailedReconcile` Event: `metadata <version> is incompatible with the Kafka 3 runtime` | `spec.version` was lowered to an earlier Kafka minor (for example, `4.2` → `3.8`) after the cluster's KRaft metadata version was raised above `3.8`: right away on an instance created on `4.2`, and 5 minutes after an upgraded instance became stable on its new version. | Restore `spec.version` to `"4.2"`. Downgrading across Kafka minor versions is rejected by design. |
+| `FailedReconcile` Event: `kafka mode Zookeeper not supported, only support KRaft` or `this operator is not supported migration to KRaft` | The instance is in ZooKeeper mode (`spec.mode` is not `KRaft`), or its `Kafka` resource was never migrated to KRaft. The instance keeps running but is no longer reconciled. | ZooKeeper-to-KRaft migration must be completed on `v4.1.x` before upgrading the Operator. See [Migrate Legacy Clusters](../how_to/50-migrate-to-kraft.mdx). |
+| External `LoadBalancer` Service stays `<pending>` | `spec.kafka.listeners.external.type: loadbalancer` was requested on a cluster without a LoadBalancer controller or free IP pool. | Provision an external IP pool (for example, MetalLB) or switch `spec.kafka.listeners.external.type` to `nodeport`. |
+| Brokers roll repeatedly with a NodePort `external` listener and `autoConfigAlternativeNames: true` | `kafka-manager` writes the addresses of the nodes running brokers into the bootstrap `alternativeNames`. Whenever a broker moves to a node with another address, the broker certificates change and Strimzi rolls the brokers. | Set explicit `overrides.bootstrap.alternativeNames` (synchronization then stands down), or set `autoConfigAlternativeNames: false`. See [Configuring Access](../how_to/20-connect.mdx#option-3-synchronize-node-addresses-automatically). |
+| `Failed`: `Kafka <namespace>/<instance> has invalid spec.kafka.config: ...` (`InvalidResourceException`) | An invalid value in `spec.config`. Configuration keys with forbidden prefixes are ignored, not rejected. | Fix the key named in `.status.reason` (see [Parameter Configuration](../functions/40-parameter.mdx)); the instance returns to `Active`. |
+| `Failed`: `Kafka version "<version>" is not offered for new instances by the current ImageVersion` | A new instance requested a Kafka version that the current `ImageVersion` does not offer. | Set `spec.version` to `"4.2"` or `"3.8"`. |
+| `Failed`: `restore config map <instance>-restore-config not found` | An instance was re-created with the name of a deleted instance whose PVCs were retained, but the restore ConfigMap is missing. | Restore the `<instance>-restore-config` ConfigMap, or delete the retained PVCs if their data is not needed. |
 
 ## Step 3: Check Unschedulable (`Pending`) Pods \{#check-unschedulable-pods}
 
@@ -58,10 +66,11 @@ Common causes and fixes:
 
 | `Events` Message | Root Cause | Fix |
 | :--- | :--- | :--- |
-| `didn't match pod anti-affinity rules` | Default hard Pod anti-affinity requires one broker per worker host (`kubernetes.io/hostname`), and fewer eligible hosts exist than `replicas`. | Add worker nodes, reduce `replicas` (for non-prod), or widen eligible node labels/tolerations. |
+| `didn't match pod anti-affinity rules` | Default hard Pod anti-affinity allows one broker Pod and one controller Pod per worker host (`kubernetes.io/hostname`), and fewer eligible hosts exist than `spec.replicas` or `spec.controller.replicas`. | Add worker nodes, reduce `replicas` (for non-prod), or widen eligible node labels/tolerations. |
 | `Insufficient cpu` / `Insufficient memory` | Worker nodes cannot satisfy Pod `requests`. | Reduce `spec.resources` / `spec.controller.resources` or add cluster capacity. |
 | `node(s) had untolerated taint` / `didn't match Pod's node affinity` | Node labels or taints do not match the instance's scheduling rules. | Update tolerations via [Update Scheduling Configuration](../functions/60-scheduling.mdx). |
 | `pod has unbound immediate PersistentVolumeClaims` | `StorageClass` is missing, provisioner is unhealthy, or storage quota is exhausted. | Run `kubectl -n <namespace> describe pvc <pvc-name>` and verify the `StorageClass` and CSI provisioner. |
+| `node(s) didn't match PersistentVolume's node affinity` | The Pod's node-local volume is on a node that the scheduling rules no longer allow, or that is unavailable. Neither `kafka-manager` nor Strimzi rejects such a scheduling change in advance. | Allow the node that holds the volume again (see [Update Scheduling Configuration](../functions/60-scheduling.mdx)) or recover that node. |
 
 ## Step 4: Check `ImagePullBackOff` and `CrashLoopBackOff` Pods
 
@@ -72,12 +81,14 @@ kubectl -n <namespace> describe pod <failing-pod> | grep -A 15 "Last State"
 kubectl -n <namespace> logs <failing-pod> -c kafka --previous --tail=200
 ```
 
+`-c kafka` applies to broker and controller Pods. For the Entity Operator Pod use `-c topic-operator` or `-c user-operator`; the Kafka Exporter Pod has a single container, so omit `-c`.
+
 | Symptom | Common Causes | Remediation |
 | :--- | :--- | :--- |
 | `ImagePullBackOff` / `ErrImagePull` | Image missing from air-gapped registry or invalid pull secret. | Verify all images listed in the Operator bundle's `relatedImages` are mirrored and accessible from worker nodes. |
 | `OOMKilled` (`Exit Code 137`) | Explicit `jvmOptions` (`-Xmx`) set too close to container memory limit, leaving no room for JVM metaspace, direct buffers, and OS overhead. | Increase container memory limit or reduce `-Xmx` (default 25% of container memory is safest; see [Sizing](../how_to/10-spec-scaling.mdx#sizing-memory)). |
 | `CrashLoopBackOff` on broker/controller startup | Invalid `spec.config`, disk 100% full, or controller quorum unreachable. | Check `--previous` logs for the exact exception; if disk is full, see [Disk Space and Client Errors](./40-disk-and-client-errors.mdx). |
-| Readiness probe fails continuously | Broker started but cannot register with active KRaft controller or replicate metadata. | Check controller Pods and KRaft quorum status ([Partitions, ISR, and KRaft Quorum](./20-partitions-and-isr.mdx)). |
+| Readiness probe fails continuously | Broker started but cannot register with active KRaft controller or replicate metadata. Controller-only Pods are Ready once the controller listener on `9090` is open; broker and combined Pods once the broker state is `RUNNING`. | Check controller Pods and KRaft quorum status ([Partitions, ISR, and KRaft Quorum](./20-partitions-and-isr.mdx)). |
 
 ## Step 5: Check Operator Control Plane and `kafka-apiserver`
 

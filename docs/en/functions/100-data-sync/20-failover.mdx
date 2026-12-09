@@ -19,12 +19,12 @@ Understand these MirrorMaker 2 properties before failing over production traffic
 | :--- | :--- |
 | **Asynchronous replication** | Messages are replicated after being committed on the source cluster. In an unplanned outage, records written during the final milliseconds/seconds before failure (RPO > 0) may not have reached the target cluster. |
 | **Offset translation, not identical offsets** | Source and target partition offsets are **independent**. MirrorMaker 2 translates source consumer group offsets onto the target cluster via `MirrorCheckpointConnector` (`sync.group.offsets.enabled: "true"`). |
-| **Periodic at-least-once offset sync** | Checkpoints sync on `sync.group.offsets.interval.seconds` (default `60s`), and MirrorMaker 2 only commits translated offsets for **inactive (`Empty`)** consumer groups on the target cluster. Consumers switching to the target cluster may re-read up to one checkpoint interval of already-processed messages—consumer logic must be idempotent. |
+| **Periodic at-least-once offset sync** | Checkpoints sync on `sync.group.offsets.interval.seconds` (default `60s`), and MirrorMaker 2 only commits translated offsets for **inactive (`Empty`)** consumer groups on the target cluster. A translated offset never moves ahead of the source position but can trail it: by the messages consumed since the last sync, plus roughly `offset.lag.max` (default `100`) records per partition from offset translation, sometimes more. Consumers switching to the target cluster re-read that window, so consumer logic must be idempotent. |
 | **Separate CAs, credentials, and ACLs** | Each `RdsKafka` cluster has its own Cluster CA (`<instance>-cluster-ca-cert`) and users (`RdsKafkaUser`). Pre-provision matching users, ACLs, and client truststores on the target cluster **before** any incident occurs. |
 | **Manual client cutover** | MirrorMaker 2 does not redirect Kafka clients automatically. Switchover requires updating `bootstrap.servers` (or DNS records) and credentials on producers and consumers. |
 
 <Directive type="warning" title="Pre-Provision Target Users and ACLs Before DR">
-Because `sync.topic.acls.enabled` is forced to `false`, ACLs and `RdsKafkaUser` credentials are **not** replicated from the source cluster. Create matching `RdsKafkaUser` resources (and verify client access with `kafka-topics.sh`) on the standby target cluster as part of DR readiness testing—never wait until an outage.
+MirrorMaker 2 never replicates users or credentials, and with `sync.topic.acls.enabled: "false"` (the Web Console value, recommended in YAML) it does not replicate ACLs either. Create matching `RdsKafkaUser` resources (and verify client access with `kafka-topics.sh`) on the standby target cluster as part of DR readiness testing—never wait until an outage.
 </Directive>
 
 ---
@@ -35,9 +35,9 @@ Use this procedure for scheduled datacenter maintenance, cluster migration, or D
 
 ### Step 1: Verify Standby Readiness
 
-1. Confirm all MirrorMaker 2 connectors (`MirrorSourceConnector`, `MirrorCheckpointConnector`) are `RUNNING`:
+1. Confirm the `RdsMirrorMaker2` is `Active` and all MirrorMaker 2 connectors (`MirrorSourceConnector`, `MirrorCheckpointConnector`) and their tasks are `RUNNING`:
    ```bash
-   kubectl -n <namespace> get rdsmirrormaker2,kafkamirrormaker2
+   kubectl -n <namespace> get rdsmirrormaker2 <mm2-name> -o jsonpath='{.status.phase}{"\n"}'
    kubectl -n <namespace> get kafkamirrormaker2 <mm2-name> -o jsonpath='{.status.connectors}{"\n"}'
    ```
 2. Confirm target cluster users, ACLs, and TLS trust material (`<target-instance>-cluster-ca-cert`) are ready for client applications. See [User Management](../20-user.mdx) and [Client Configuration Reference](../../how_to/40-config.mdx).
@@ -46,18 +46,19 @@ Use this procedure for scheduled datacenter maintenance, cluster migration, or D
 
 1. Stop or pause application producers writing to the replicated topics on the **source** cluster.
 2. Wait until MirrorMaker 2 drains all remaining records from source to target:
-   - Check the **Data synchronization** > **Monitoring** dashboard (or Prometheus) until `kafka_consumer_fetch_manager_records_lag` drops to **`0`** and `kafka_connect_mirror_mirrorsourceconnector_record_rate` drops to **`0`**.
+   - Check the MirrorMaker 2 dashboard (the icon next to **transmission monitoring** on the **Data synchronization** tab) or Prometheus until `kafka_consumer_fetch_manager_records_lag` drops to **`0`** and `kafka_connect_mirror_mirrorsourceconnector_record_rate` drops to **`0`**.
    - Optionally verify partition end offsets stopped advancing on the target cluster:
      ```bash
-     kubectl -n <namespace> exec <target-instance>-broker-<suffix>-0 -c kafka -- \
+     POD=$(kubectl -n <namespace> get pods -l strimzi.io/cluster=<target-instance>,strimzi.io/broker-role=true -o name | head -n1)
+     kubectl -n <namespace> exec $POD -c kafka -- \
        /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server <target-instance>-kafka-bootstrap:9092 \
        --topic <topic-name>
      ```
-     (Add `--command-config /tmp/client.properties` if the listener requires TLS or authentication.)
+     Port `9092` is the `plain` listener, which exists only if it is configured; otherwise use `9093`. Add `--command-config /tmp/client.properties` if the listener requires TLS or authentication, prepared as in [Testing from inside the cluster](../../how_to/40-config.mdx#testing-from-inside-the-cluster).
 
 ### Step 3: Drain Source Consumers and Sync Final Offsets
 
-1. Wait for active consumers on the **source** cluster to finish processing remaining messages (`LAG = 0` in [Consumer Group Management](../35-consumer-group.mdx)).
+1. Wait for active consumers on the **source** cluster to finish processing remaining messages (**Total Lag** `0` in [Consumer Group Management](../35-consumer-group.mdx), or `LAG` `0` in `kafka-consumer-groups.sh --describe`).
 2. Stop consumers on the **source** cluster so no further offsets commit on the source side.
 3. Wait at least **one full checkpoint cycle** (`emit.checkpoints.interval.seconds` + `sync.group.offsets.interval.seconds`, typically 60–120 seconds) so `MirrorCheckpointConnector` commits the final translated offsets on the **target** cluster.
 4. Verify translated offsets on the **target** cluster:
@@ -66,7 +67,7 @@ Use this procedure for scheduled datacenter maintenance, cluster migration, or D
      --command-config target-client.properties \
      --describe --group <group-id>
    ```
-   Confirm `CURRENT-OFFSET` is populated and `LAG` is `0` (or matches your expected drain point).
+   Confirm `CURRENT-OFFSET` is populated for every partition. `LAG` can stay above `0` even after a full drain, because a translated offset never moves ahead of the source position and can trail it by roughly `offset.lag.max` (default `100`) records per partition, sometimes more; consumers re-read those records on the target.
 
 ### Step 4: Stop Forward Replication Before Writing to Target
 
@@ -103,18 +104,23 @@ Use this procedure when the primary (source) cluster becomes unreachable and app
 
 1. Confirm target brokers and partitions are healthy (`0` offline or under-replicated partitions):
    ```bash
-   kubectl -n <namespace> get rdskafka <target-instance>
-   kubectl -n <namespace> exec <target-instance>-broker-<suffix>-0 -c kafka -- \
+   kubectl -n <namespace> get rdskafka <target-instance> -o jsonpath='{.status.phase}{"\n"}'
+   POD=$(kubectl -n <namespace> get pods -l strimzi.io/cluster=<target-instance>,strimzi.io/broker-role=true -o name | head -n1)
+   kubectl -n <namespace> exec $POD -c kafka -- \
      /opt/kafka/bin/kafka-topics.sh --bootstrap-server <target-instance>-kafka-bootstrap:9092 \
      --describe --unavailable-partitions
+   kubectl -n <namespace> exec $POD -c kafka -- \
+     /opt/kafka/bin/kafka-topics.sh --bootstrap-server <target-instance>-kafka-bootstrap:9092 \
+     --describe --under-replicated-partitions
    ```
+   Both `kafka-topics.sh` commands print nothing when every partition is healthy. The same listener and `--command-config` notes as in Scenario 1 apply.
 2. Inspect synced consumer group offsets on the target cluster:
    ```bash
    kafka-consumer-groups.sh --bootstrap-server <target-bootstrap> \
      --command-config target-client.properties \
      --describe --group <group-id>
    ```
-   - **Normal case (offsets synced)**: `CURRENT-OFFSET` trails `LOG-END-OFFSET` slightly (up to one `sync.group.offsets.interval.seconds` window). Consumers starting on the target cluster will safely replay that small window (at-least-once delivery).
+   - **Normal case (offsets synced)**: `CURRENT-OFFSET` trails `LOG-END-OFFSET` slightly: by what the group consumed on the source during the last `sync.group.offsets.interval.seconds` window, plus roughly `offset.lag.max` (default `100`) records per partition, sometimes more. Consumers starting on the target cluster replay that window (at-least-once delivery).
    - **If a group has no committed offset yet** (for example, `sync.group.offsets.enabled` was disabled or the group was created right before the outage): explicitly set the starting offset with `kafka-consumer-groups.sh --reset-offsets` (`--to-datetime` or `--to-latest`, always previewing with `--dry-run`) before starting consumers. See [Consumer Group Management — Reset Offsets](../35-consumer-group.mdx#reset-consumer-group-offsets-cli-only).
 
 ### Step 3: Redirect Producers and Consumers to the Target Cluster
@@ -133,7 +139,8 @@ Once the original primary cluster is restored and verified healthy, do **not** s
    - Confirm the recovered primary `RdsKafka` is `Active` with `0` offline/under-replicated partitions.
    - To avoid offset/data divergence when using `IdentityReplicationPolicy`, delete and recreate the affected topics on the recovered primary (or provision a clean target primary instance) before starting reverse replication so the recovered primary mirrors an exact, consistent log from the active DR cluster.
 2. **Create reverse `RdsMirrorMaker2` on the recovered primary**:
-   - Deploy `RdsMirrorMaker2` in the **recovered primary's namespace**, pointing `spec.clusters[0].bootstrapServers` at the **currently active DR cluster** (using the same `IdentityReplicationPolicy` and `sync.group.offsets.enabled: "true"`). See [Configure Data Synchronization](./10-setup.mdx).
+   - Deploy `RdsMirrorMaker2` in the **recovered primary's namespace** with the label `middleware.alauda.io/cluster: <recovered-primary>`, pointing `spec.clusters[0].bootstrapServers` at the **currently active DR cluster** (using the same `IdentityReplicationPolicy` and `sync.group.offsets.enabled: "true"`). See [Configure Data Synchronization](./10-setup.mdx).
+   - Confirm that no forward `RdsMirrorMaker2` still replicates the same topics toward the DR cluster: with `IdentityReplicationPolicy`, MirrorMaker 2 cannot detect a replication loop.
 3. **Wait for reverse replication to catch up**:
    - Monitor `kafka_consumer_fetch_manager_records_lag` on the recovered primary's MirrorMaker 2 until lag reaches `0`.
 4. **Execute a Planned Switchover back to the primary**:
@@ -149,5 +156,5 @@ Once the original primary cluster is restored and verified healthy, do **not** s
 | :--- | :--- | :--- |
 | Consumer group offsets are missing on the target cluster | `sync.group.offsets.enabled` was `false`, group did not match `groupsPattern`, or consumers were still active on the target cluster when MM2 tried to commit. | Confirm `groupsPattern` and `sync.group.offsets.enabled: "true"` in `RdsMirrorMaker2`; ensure target consumer groups are `Empty` during replication; reset offsets manually if already failed over. |
 | Duplicate messages after failover | Expected behavior of periodic checkpoint sync (`sync.group.offsets.interval.seconds`). | Ensure downstream consumers are idempotent; reduce `sync.group.offsets.interval.seconds` (for example, to `15`–`30` seconds) if a smaller replay window is required. |
-| Clients get `TopicAuthorizationException` after switching to target | ACLs are not synced by MirrorMaker 2 (`sync.topic.acls.enabled: "false"`). | Create matching `RdsKafkaUser` resources and topic/group ACLs on the target cluster ([User Management](../20-user.mdx)). |
+| Clients get `TopicAuthorizationException` after switching to target | Users are never synced, and ACLs are not synced with `sync.topic.acls.enabled: "false"`. | Create matching `RdsKafkaUser` resources and topic/group ACLs on the target cluster ([User Management](../20-user.mdx)). |
 | Clients get `PKIX path building failed` after switching to target | Client still trusts the source cluster's CA instead of `<target-instance>-cluster-ca-cert`. | Update client truststore (`ca.crt` / `ca.p12`) from the target cluster Secret ([Client Configuration Reference](../../how_to/40-config.mdx)). |

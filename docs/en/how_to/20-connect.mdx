@@ -19,8 +19,8 @@ combination is valid, and a single instance can expose several listeners at once
 | Dimension | Options | Where it is configured |
 | --- | --- | --- |
 | **Scope** | In-cluster / Out-of-cluster | Which listener you enable |
-| **Exposure** | `internal` (Service) / `nodeport` / `loadbalancer` | `listeners.external.type` |
-| **Transport encryption** | Off / TLS | `listeners.<name>.tls` |
+| **Exposure** | `internal` (Service) / `nodeport` / `loadbalancer` | `internal` by enabling `listeners.plain` or `listeners.tls`; `nodeport` / `loadbalancer` in `listeners.external.type` |
+| **Transport encryption** | Off / TLS | Fixed by the listener (`plain` off, `tls` on); `listeners.external.tls` for `external` |
 | **Authentication** | None / SCRAM-SHA-512 / mutual TLS | `listeners.<name>.authentication.type` |
 
 An instance always exposes at most three listeners, each with a fixed name and port:
@@ -32,14 +32,15 @@ An instance always exposes at most three listeners, each with a fixed name and p
 | `external` | 9094 | NodePort or LoadBalancer | Optional | Access from outside the cluster |
 
 <Directive type="warning" title="Configure listeners through RdsKafka only">
-The operator rebuilds the listener list of the underlying `Kafka` resource on every reconcile.
-Edits made directly to the `Kafka` resource are overwritten. Always change
+Whenever the operator applies a change of `RdsKafka`, it rebuilds the listener list of the
+underlying `Kafka` resource from `RdsKafka.spec.kafka.listeners`, so edits made directly to the
+`Kafka` resource are overwritten by the next such update. Always change
 `RdsKafka.spec.kafka.listeners`.
 </Directive>
 
 <Directive type="warning" title="Always declare the listeners explicitly">
-If `spec.kafka.listeners` is omitted entirely, the instance falls back to a `plain` listener and a
-NodePort `external` listener, both without transport encryption and without authentication. Declare
+If `spec.kafka.listeners` is empty (`listeners: {}`), the instance falls back to a `plain` listener and
+a NodePort `external` listener, both without transport encryption and without authentication. Declare
 the listeners you want rather than relying on that default.
 </Directive>
 
@@ -53,7 +54,9 @@ the listeners you want rather than relying on that default.
 
 <Directive type="note">
 Setting `authentication.type: tls` on the `external` listener forces `tls: true`, because mutual TLS
-authentication cannot run over an unencrypted connection.
+authentication cannot run over an unencrypted connection. On the `plain` listener it is rejected: the
+instance goes to `Failed` with `listener plain cannot use tls type authentication with disabled TLS
+encryption`.
 </Directive>
 
 Each listener carries its own mechanism, so one instance can offer SCRAM-SHA-512 in the cluster and
@@ -123,7 +126,8 @@ A client connects to the **bootstrap** node port on any node, and the brokers an
 The address a broker advertises is the internal IP address of the node its pod currently runs on,
 combined with that broker's own node port — for example `192.168.138.211:32689` for broker 0 and
 `192.168.136.224:31156` for broker 1. This is controlled by `preferredNodePortAddressType`, which
-the operator sets to `InternalIP` for newly created instances.
+the operator sets to `InternalIP` for newly created instances; existing instances keep their previous
+value.
 
 <Directive type="warning" title="Clients outside the node network">
 Because brokers advertise node internal IP addresses, a client that cannot route to that network
@@ -156,9 +160,17 @@ spec:
               nodePort: 32001
 ```
 
-`broker` is the node ID of a broker node, not an index into the pod list. Broker node IDs start at
-`0`; controller node IDs continue after the last broker. With two brokers and one controller the
-brokers are `0` and `1` and the controller is `2`.
+`broker` is the node ID of a broker node, not an index into the pod list. Read the IDs from the number
+at the end of each broker pod or per-broker Service name (`<instance>-broker-<suffix>-<node ID>`). A
+new instance numbers its brokers from `0` and its controllers after them: with two brokers and one
+controller the brokers are `0` and `1` and the controller is `2`. A broker added later takes the next
+unused ID after all existing nodes, controllers included: with 3 brokers and 3 controllers, added
+brokers are `6` and `7`.
+
+A pinned node port must be inside the cluster's node port range and unused; otherwise the instance
+goes to `Failed` with `provided port is already allocated` and keeps serving on the old port.
+Removing the overrides keeps the ports already allocated. In the Web Console, **Specific host ports**
+requires a port for every broker and cannot pin the bootstrap node port; use YAML for that.
 
 <Directive type="note" title="Scaling changes the required overrides">
 Adding brokers adds new node IDs. Every per-broker override list — `nodePort`, `advertisedHost`,
@@ -182,6 +194,11 @@ spec:
 This creates one LoadBalancer Service for the bootstrap address and one per broker, all on port
 9094. Each broker advertises the external address of its own LoadBalancer Service.
 
+With `tls: true`, address synchronization is on by default for LoadBalancer: once the instance is
+`Active`, the operator adds every broker's LoadBalancer address to every broker certificate, and the
+brokers roll once to pick up the new certificates. Set `autoConfigAlternativeNames: false` to prevent
+it (see [Option 3](#option-3-synchronize-node-addresses-automatically)).
+
 Compared with NodePort:
 
 | | NodePort | LoadBalancer |
@@ -193,7 +210,7 @@ Compared with NodePort:
 
 <Directive type="warning">
 If the cluster has no LoadBalancer implementation, the Services stay in `Pending` with no external
-address and the instance never finishes reconciling. Confirm with the platform administrator before
+address and the instance does not become `Active`. Confirm with the platform administrator before
 choosing this type.
 </Directive>
 
@@ -203,7 +220,14 @@ choosing this type.
   <Tab label="Web Console">
     1. Click **Alauda Data Services Streaming E1** in the left navigation bar.
     2. Select the namespace and click the instance name.
-    3. Open the **Access Method** tab and copy the address for the listener you need.
+    3. Open the **Access Method** tab. **Access within the Cluster** shows the in-cluster
+       **Connection Address** (`<instance>-kafka-bootstrap.<namespace>:9092` or `:9093`).
+       **Access from outside the Cluster** lists one address per broker: the address of the node
+       the broker runs on with that broker's node port for NodePort, or the broker's LoadBalancer
+       address with port `9094`. Any of them can be used in `bootstrap.servers`. Click the icon next
+       to an address to open **Copy Connection Address**, which shows client code samples.
+       The tab shows node addresses, not an `advertisedHost`; use the **kubectl** tab to see the
+       advertised names.
   </Tab>
   <Tab label="kubectl">
     The `Kafka` resource publishes the resolved address of every listener, including the node
@@ -216,8 +240,9 @@ choosing this type.
     external   192.168.136.224:31114,192.168.138.211:31114
     ```
 
-    The same entries also carry the server certificate chain in PEM format, which is the most
-    convenient source of a trust anchor for non-Java clients:
+    The entries of listeners with TLS enabled also carry the cluster CA certificate in PEM format,
+    which is the most convenient source of a trust anchor for non-Java clients (for the in-cluster
+    listener use `@.name=="tls"`):
 
     ```bash
     kubectl -n <namespace> get kafka <instance> \
@@ -264,6 +289,13 @@ certificates are issued, so they are included automatically.
 | [List the node addresses](#option-2-list-the-node-addresses) | Node IP addresses | Node IP address and port | Fixed, small set of nodes |
 | [Synchronize node addresses automatically](#option-3-synchronize-node-addresses-automatically) | Node IP addresses | Node IP address and port | Nodes change and restarts are acceptable |
 | [Disable verification on the client](#option-4-disable-verification-on-the-client) | Unchanged | Any | Nothing else is possible |
+
+<Directive type="warning" title="Options 1 to 3 are set in YAML">
+The Web Console has no fields for `advertisedHost`, `advertisedPort`, `alternativeNames`, or
+`autoConfigAlternativeNames`. Saving access settings in the Web Console (**Update Access Method**, or
+**Update** on the instance) rebuilds `spec.kafka.listeners` from the form, which drops
+`autoConfigAlternativeNames` and `overrides.bootstrap`; check the YAML afterwards and re-apply them.
+</Directive>
 
 ### Option 1: Advertise your own hostnames \{#option-1-advertise-your-own-hostnames}
 
@@ -334,8 +366,11 @@ This option suits bare-metal clusters with a small, fixed node pool.
 
 ### Option 3: Synchronize node addresses automatically \{#option-3-synchronize-node-addresses-automatically}
 
-`autoConfigAlternativeNames` makes the operator keep `alternativeNames` in step with the addresses
-of the nodes currently running brokers.
+`autoConfigAlternativeNames` makes the operator keep `alternativeNames` in step with the address each
+broker is reached on: the first internal IP address of the node its pod runs on for NodePort, or the
+broker's LoadBalancer address for LoadBalancer. It runs only when the `external` listener has
+`tls: true` in `RdsKafka` (`authentication.type: tls` alone does not count), and it writes the
+names to the `Kafka` resource, not to `RdsKafka.spec`.
 
 ```yaml
 spec:
@@ -365,10 +400,11 @@ Setting `overrides.bootstrap.alternativeNames` by hand disables the automatic sy
 manual list wins.
 </Directive>
 
-<Directive type="warning" title="Set this when creating the instance">
-Synchronization only runs while the instance is in the `Active` phase. In this release, turning it
-on for an already running instance can leave the instance in the `Updating` phase with the
-synchronization never taking effect. Set it at creation time, or use Option 1 or Option 2 instead.
+<Directive type="note" title="Turning synchronization on and off">
+Synchronization only runs while the instance is in the `Active` phase. You can turn it on for a
+running instance: the instance stays `Active`, the operator writes the addresses on its next pass,
+and the brokers roll once to pick up the new certificates. Turning it off does not remove the
+addresses already written.
 </Directive>
 
 ### Option 4: Disable verification on the client \{#option-4-disable-verification-on-the-client}
@@ -383,11 +419,16 @@ The connection is still encrypted and the broker certificate is still checked ag
 certificate authority, but the client no longer checks that it reached the host it asked for. This
 removes protection against an attacker who can redirect traffic to another host holding a
 certificate from the same authority. Treat it as a fallback, not as the standard configuration.
+Clients that can override the server name they verify can use
+`<instance>-kafka-bootstrap.<namespace>.svc` instead, which every broker certificate contains. The
+code samples that the Web Console shows under **Copy Connection Address** disable hostname
+verification; do not copy that setting into production.
 
 ## Verifying the certificate
 
-Each broker stores its server certificate in a Secret named after its pod. Check what a client will
-see:
+Each broker stores its server certificate in a Secret named after its pod. (Instances created on
+`v4.1.x` or earlier and not yet upgraded keep all broker certificates in the Secret
+`<instance>-kafka-brokers`, under the same `<pod-name>.crt` keys.) Check what a client will see:
 
 ```console
 $ kubectl -n <namespace> get secret <pod-name> \
@@ -409,12 +450,16 @@ Reading the result:
 ## Changes that restart the brokers
 
 Any change to the set of names in the broker certificates re-issues those certificates and triggers
-a rolling restart of the brokers. That includes adding or removing `alternativeNames`, adding or
-changing an `advertisedHost`, enabling `autoConfigAlternativeNames`, and — when automatic
-synchronization is on — a broker pod moving to a different node. Plan these changes into a
+a rolling restart of the brokers. That includes adding or changing `alternativeNames` (deleting the
+list from `RdsKafka` does not remove names already on the `Kafka` resource, so they stay in the
+certificates), adding or changing an `advertisedHost`, enabling `autoConfigAlternativeNames`, and —
+when automatic synchronization is on — a broker pod moving to a different node. Changing a pinned
+`nodePort` or an `advertisedPort` changes the broker configuration and also rolls the brokers, and
+updating the access method in the Web Console restarts the instance. Plan these changes into a
 maintenance window.
 
 <Directive type="note" title="Node ports cannot be swapped in one step">
-When updating an instance, two listeners cannot exchange node ports directly. Move one to an unused
-port first, then assign the freed port.
+When updating an instance, two Services (the bootstrap and a broker, or two brokers) cannot exchange
+node ports in one update; the instance goes to `Failed` with `provided port is already allocated`.
+Move one to an unused port first, then assign the freed port.
 </Directive>

@@ -15,14 +15,18 @@ Data Synchronization deploys **Kafka MirrorMaker 2** (`RdsMirrorMaker2`) to repl
 
 - Both source and target Kafka clusters must be running and network-reachable (MirrorMaker 2 runs in the target instance's namespace and connects out to the source cluster's bootstrap servers).
 - The target cluster should not already hold conflicting data for topics being replicated.
-- Every `RdsMirrorMaker2` **must** carry the label `middleware.alauda.io/cluster: <target-instance>` to bind it to the target `RdsKafka` instance.
-- `kafka-manager` automatically connects MirrorMaker 2 to the target cluster over the internal mTLS replication listener (`:9091`) and defaults the MirrorMaker 2 runtime image to **Kafka `4.2`**.
-- **Source ACLs**: When the source cluster uses authentication/authorization, create a source Kafka user with `Read` + `Describe` on replicated topics, `Describe` on consumer groups, and `Read` on `__consumer_offsets` if needed.
-- **`sync.topic.acls.enabled` is forced to `false`**: Target cluster ACLs are managed via `RdsKafkaUser` and are not synced automatically.
+- Every `RdsMirrorMaker2` **must** be created in the target instance's namespace and carry the label `middleware.alauda.io/cluster: <target-instance>` to bind it to the target `RdsKafka` instance.
+- `kafka-manager` connects MirrorMaker 2 to the target cluster over the internal replication listener (`<target-instance>-kafka-bootstrap:9091`) with the Strimzi Cluster Operator's TLS client certificate (`<target-instance>-cluster-operator-certs`). The target needs no `RdsKafkaUser`, and its listener authentication settings do not apply.
+- MirrorMaker 2 runs on the image of the first Kafka runtime in the current ImageVersion (Kafka `4.2.2`), whatever the Kafka version of the source or target.
+- Only `spec.clusters[0]` (the source) and `spec.mirrors[0]` are used; further entries are ignored.
+- `kafka-manager` disables hostname verification for the source cluster (`ssl.endpoint.identification.algorithm` is empty), so the source certificate is checked against the trusted CA only.
+- **Source ACLs**: When the source cluster uses authorization, give the source user the permissions MirrorMaker 2 uses: `Read`, `Describe`, and `DescribeConfigs` on the replicated topics; `Create`, `Write`, `Read`, and `Describe` on topics with the prefix `mm2-offset-syncs.` (MirrorMaker 2 keeps its offset-syncs topic on the source cluster); `Describe` on the replicated consumer groups; and `Describe` on the cluster. This set follows from how MirrorMaker 2 works and has not been validated as minimal. If a connector still fails on permissions, its error in the `KafkaMirrorMaker2` `status.connectors` names the missing operation.
+- **`sync.topic.acls.enabled`**: The Web Console sets it to `false`, so target ACLs stay under `RdsKafkaUser` management. `kafka-manager` does not enforce it: set `"sync.topic.acls.enabled": "false"` yourself in YAML, or MirrorMaker 2 copies source topic ACLs onto the target.
 
 <Directive type="warning" title="Replication and Failover Boundaries">
 - **Asynchronous replication and at-least-once offset sync**: Consumer group offset checkpoints sync periodically (default `60s`). When failing over consumers to the target cluster, applications may re-consume a small window of already-processed messages and must handle duplicates idempotently.
 - **No automatic active-active failover**: MirrorMaker 2 does not perform automatic cluster failover; redirecting producers and consumers to the target cluster requires planned operational cutover. See [Cross-Cluster Failover and Failback](./20-failover.mdx).
+- **No replication loops**: With `IdentityReplicationPolicy`, MirrorMaker 2 cannot detect cycles. Never replicate the same topics in both directions between two clusters at the same time.
 </Directive>
 
 ## Create Data Synchronization
@@ -36,9 +40,13 @@ Data Synchronization deploys **Kafka MirrorMaker 2** (`RdsMirrorMaker2`) to repl
     ```bash
     kubectl -n <namespace> create secret generic source-cluster-ca --from-file=ca.crt=./source-ca.crt
     kubectl -n <namespace> create secret generic source-scram-user --from-literal=password='<source-password>'
+
+    # Optional: label the Secrets so they are deleted together with the RdsMirrorMaker2
+    kubectl -n <namespace> label secret source-cluster-ca source-scram-user \
+      strimzi.io/kind=KafkaMirrorMaker2 strimzi.io/cluster=mm2-from-source
     ```
 
-    Then create the `RdsMirrorMaker2` resource (set replication factors to `3` on a 3+ broker target cluster, or `-1` to inherit cluster defaults):
+    Then create the `RdsMirrorMaker2` resource. Set `replication.factor` and `checkpoints.topic.replication.factor` to at most the target's broker count, and `offset-syncs.topic.replication.factor` to at most the source's broker count (the offset-syncs topic lives on the source cluster); `-1` uses the cluster's default:
 
     ```bash
     cat << EOF | kubectl -n <namespace> create -f -
@@ -55,7 +63,7 @@ Data Synchronization deploys **Kafka MirrorMaker 2** (`RdsMirrorMaker2`) to repl
           tls:
             trustedCertificates:
               - secretName: source-cluster-ca
-                certificate: ca.crt
+                pattern: "*.crt"
           authentication:
             type: scram-sha-512
             username: <source-username>
@@ -107,16 +115,18 @@ Data Synchronization deploys **Kafka MirrorMaker 2** (`RdsMirrorMaker2`) to repl
   <Tab label="Web Console">
     1. Navigate to **Alauda Data Services Streaming E1** > ***Namespace*** > ***Target Instance Name***.
     2. Open the **Data synchronization** tab and click **Enable data synchronization**.
-    3. Complete **Configure source-side information**:
+    3. Complete **Configure source-side information** and click **Next**:
        - **Source-side link address** (`IP:Port`, comma-separated for multiple brokers)
-       - **Source-side transmission encryption** (upload source CA certificate if TLS is enabled)
-       - **Source-side authentication protocol** (`None`, `SCRAM-SHA-512 protocol`, or `TLS protocol`)
+       - **Source-side transmission encryption**: **None** or **TLS protocol** (upload the source CA certificate)
+       - **Source-side authentication protocol**: **None**, **SCRAM-SHA-512 protocol** (**Username** and **Password**), or **TLS protocol** (client certificate and private key)
     4. Complete **MirrorMaker2 configuration**:
-       - **MirrorMaker2 Name**, **Replicas**, CPU/Memory allocation, and **Tasks** (`tasksMax`)
+       - **Replicas**, **Node Requirements** (CPU and memory), and **Tasks** (`tasksMax`)
        - **The Topic to be synchronized** (regex pattern, for example `.*` for all topics or `topicA|topicB`)
-       - **The number of replicas of the replicated Topic** (`3` recommended for production; `-1` uses cluster default)
-       - **Consumer group synchronization** (`On`/`Off`) and sync intervals
+       - **The number of replicas of the replicated Topic** (`replication.factor`)
+       - **Consumer group synchronization** (`On`/`Off`), and the synchronization intervals of new topics, new consumer groups, and consumer group offsets
     5. Click **Turn on synchronization**.
+
+    The **Data synchronization** tab appears only when the platform feature gate `middleware-kafka-data-synchronization` is enabled and the cluster runs ACP 4.1 or later. The Web Console names the `RdsMirrorMaker2` after the instance, so it creates one synchronization per instance; it stores the source credentials in the Secrets `<instance>-mm2-secret` and `<instance>-mm2-ca-cert`, and makes the instance the owner of the `RdsMirrorMaker2`, so deleting the instance also deletes it. To run several synchronizations into one instance, create additional `RdsMirrorMaker2` resources with the CLI.
   </Tab>
 </Tabs>
 
@@ -125,47 +135,56 @@ Data Synchronization deploys **Kafka MirrorMaker 2** (`RdsMirrorMaker2`) to repl
 <Tabs>
   <Tab label="CLI">
     ```bash
-    # Check RdsMirrorMaker2 phase and underlying KafkaMirrorMaker2 connector status
-    kubectl -n <namespace> get rdsmirrormaker2,kafkamirrormaker2
-    kubectl -n <namespace> get kafkamirrormaker2 <mm2-name> -o jsonpath='{.status.connectors}{"\n"}'
+    # RdsMirrorMaker2 phase (Creating, Active, Updating, Failed, Terminating) and failure reason
+    kubectl -n <namespace> get rdsmirrormaker2 <mm2-name> \
+      -o jsonpath='{.status.phase}{"\t"}{.status.reason}{"\n"}'
+
+    # Underlying KafkaMirrorMaker2: Ready condition and connector and task states
+    kubectl -n <namespace> get kafkamirrormaker2 <mm2-name> \
+      -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}{"\n"}{.status.connectors}{"\n"}'
 
     # Check MirrorMaker 2 worker Pods and logs
     kubectl -n <namespace> get pods -l strimzi.io/cluster=<mm2-name>
     kubectl -n <namespace> logs -l strimzi.io/cluster=<mm2-name> --tail=100
     ```
+
+    `Active` means that the `KafkaMirrorMaker2` is `Ready`, which does not by itself prove that data flows. Confirm that the source and checkpoint connectors and their tasks are `RUNNING` in `status.connectors`, and that the target topics receive messages. A spec without `spec.mirrors` fails with the reason `mirrors config not found`.
   </Tab>
   <Tab label="Web Console">
     1. Open the target instance's **Data synchronization** tab.
-    2. Inspect **MirrorMaker2 configuration** (source/target settings and resources) and **Topology** (**Transmission status**).
-    3. Click **Monitoring** next to **Transmission status** to view live MirrorMaker 2 replication latency, record rate, byte rate, and consumer lag metrics.
+    2. Inspect **Configuration** (source and target settings and resources) and **Topology** (**Transmission status**).
+    3. Click the icon next to **transmission monitoring** to open the MirrorMaker 2 dashboard with replication latency, record rate, byte rate, and consumer lag. The **Rules** switch next to it creates MirrorMaker 2 alert rules; see [Monitoring and Alerts](../75-monitor.mdx#mirrormaker-2-alert-rules).
   </Tab>
 </Tabs>
 
 <Directive type="note" title="v4.4.0 MirrorMaker 2 Metrics Fix">
-`v4.4.0` updates the MirrorMaker 2 JMX rules to match Kafka 4.x's `source=` MBean key automatically (including in-place updates for existing instances), restoring `kafka_connect_mirror_mirrorsourceconnector_replication_latency_ms*`, `record_age_ms*`, `record_rate`, and `byte_rate`. See [Monitoring and Alerts](../75-monitor.mdx).
+`v4.4.0` updates the MirrorMaker 2 JMX rules to match Kafka 4.x's `source=` MBean key automatically (including in-place updates for existing instances), restoring `kafka_connect_mirror_mirrorsourceconnector_replication_latency_ms*`, `record_age_ms*`, `record_rate`, and `byte_rate`. The rules live in the ConfigMap `<mm2-name>-mm2-metrics` (key `metrics-config.yml`); `kafka-manager` replaces them only while they still equal the built-in rules of an earlier release, so your own edits are kept. See [Monitoring and Alerts](../75-monitor.mdx).
 </Directive>
 
 ## Key Configuration Parameters
 
+The Web Console writes the values below, with `topicsPattern` and `groupsPattern` set to `.*`, `tasksMax: 1`, `replicas: 2`, and `1` CPU and `1Gi` memory. Keys you omit in YAML take Apache Kafka's MirrorMaker 2 defaults instead, which differ for several of them: for example, `sync.group.offsets.enabled` defaults to `false`, `checkpoints.topic.replication.factor` to `3`, and `replication.policy.class` to `DefaultReplicationPolicy`, which prefixes target topic names with the source alias (`<mm2-name>-source.`).
+
 ### Source Connector (`sourceConnector.config`)
 
-| Parameter | Default | Description |
+| Parameter | Web Console Value | Description |
 | :--- | :--- | :--- |
-| `replication.factor` | `-1` | Replication factor for mirrored topics on the target cluster (`-1` uses target cluster's `default.replication.factor`). |
-| `offset-syncs.topic.replication.factor` | `-1` | Replication factor for the internal offset-syncs topic (`-1` uses cluster default; set `3` in production). |
-| `sync.topic.acls.enabled` | `false` | Forced to `false` when User Operator is enabled; manage target ACLs via `RdsKafkaUser`. |
+| `replication.factor` | `2` | Replication factor for mirrored topics on the target cluster (`-1` uses the target's `default.replication.factor`). Set by **The number of replicas of the replicated Topic**. |
+| `offset-syncs.topic.replication.factor` | `1` | Replication factor for the internal offset-syncs topic, which MirrorMaker 2 creates on the **source** cluster. Raise it for production if the source has enough brokers. |
+| `sync.topic.acls.enabled` | `false` | Keeps target ACLs under `RdsKafkaUser` management. Not enforced by `kafka-manager`; set it explicitly in YAML. |
 | `refresh.topics.interval.seconds` | `600` | Interval in seconds to check the source cluster for new matching topics. |
-| `replication.policy.class` | `IdentityReplicationPolicy` | `org.apache.kafka.connect.mirror.IdentityReplicationPolicy` preserves original topic names on the target cluster without adding a `<source>.` prefix. |
+| `replication.policy.class` | `IdentityReplicationPolicy` | `org.apache.kafka.connect.mirror.IdentityReplicationPolicy` preserves original topic names on the target cluster without adding the source alias as a prefix. |
 
 ### Checkpoint Connector (`checkpointConnector.config`)
 
-| Parameter | Default | Description |
+| Parameter | Web Console Value | Description |
 | :--- | :--- | :--- |
-| `checkpoints.topic.replication.factor` | `3` | Replication factor for the internal checkpoints topic (set to `1` only on single-node dev targets). |
+| `checkpoints.topic.replication.factor` | `1` | Replication factor for the internal checkpoints topic on the target cluster. Raise it for production. |
 | `refresh.groups.interval.seconds` | `600` | Interval in seconds to discover new matching consumer groups. |
-| `sync.group.offsets.enabled` | `true` | Periodically translates and commits source consumer group offsets onto the target cluster. |
+| `sync.group.offsets.enabled` | `true` | Periodically translates and commits source consumer group offsets onto the target cluster. MirrorMaker 2 skips a group while any of its consumers is connected to the target cluster. |
 | `sync.group.offsets.interval.seconds` | `60` | Interval in seconds between offset commits on the target cluster. |
 | `emit.checkpoints.interval.seconds` | `60` | Interval in seconds to emit offset checkpoints. |
+| `replication.policy.class` | `IdentityReplicationPolicy` | Must match the source connector's policy. |
 
 ## Delete Data Synchronization
 
@@ -180,6 +199,8 @@ Data Synchronization deploys **Kafka MirrorMaker 2** (`RdsMirrorMaker2`) to repl
     2. Click **Delete data synchronization** and confirm.
   </Tab>
 </Tabs>
+
+Deleting an `RdsMirrorMaker2` stops replication immediately; messages not yet replicated stay only on the source. `kafka-manager` deletes the `KafkaMirrorMaker2` and its Pods, and the metrics ConfigMap and Service are deleted with it, as are source Secrets that carry the `strimzi.io/kind` and `strimzi.io/cluster` labels shown in Example 1 (the Web Console labels its Secrets this way). Replicated topics and their data stay on the target cluster, and MirrorMaker 2's internal topics are not deleted.
 
 ## Related Guides
 

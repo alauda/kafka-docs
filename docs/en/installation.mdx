@@ -21,7 +21,7 @@ Verify the target cluster meets these requirements before installing the Operato
 | **StorageClass** | Dynamic provisioner supporting `ReadWriteOnce` | Recommended to enable `allowVolumeExpansion: true` for future online disk expansion. Local SSD (such as TopoLVM) is recommended for production throughput. |
 | **Worker Nodes** | At least **3** worker nodes for production | Default Pod anti-affinity schedules each broker on a distinct host (`kubernetes.io/hostname`). |
 | **LoadBalancer (Optional)** | MetalLB or cloud LoadBalancer controller | Required only when exposing Kafka via `external.type: loadbalancer`. |
-| **Operator Resources** | `200m` CPU / `500Mi` memory request (`1000m` CPU / `1000Mi` memory limit) | Default allocation for the `strimzi-cluster-operator` Deployment in `kafka-system`. |
+| **Operator Resources** | `350m` CPU / `700Mi` memory request (`1500m` CPU / `1512Mi` memory limit) | Default allocation for the `strimzi-cluster-operator` Deployment in `kafka-system`: the `strimzi-cluster-operator` container requests `200m` / `500Mi` (limit `1000m` / `1000Mi`) and the `kafka-manager` container requests `150m` / `200Mi` (limit `500m` / `512Mi`). |
 
 ## Step 1: Install Data Services Essentials (Optional, Web Console Only)
 
@@ -115,8 +115,9 @@ kubectl -n kafka-system get pods -l name=strimzi-cluster-operator
 # 3. Confirm the aggregated kafka-apiserver is Available
 kubectl get apiservice v1alpha1.kafka.middleware.alauda.io
 
-# 4. Confirm the ImageVersion catalog advertises the supported Kafka versions
-kubectl get imageversion | grep kafka
+# 4. Confirm the current Kafka ImageVersion advertises the supported Kafka versions
+kubectl get imageversion -l middleware.instance/type=kafka,middleware.instance/current=true \
+  -o jsonpath='{.items[*].metadata.name}{"\n"}{.items[*].spec.components.kafka.versions[*].version}{"\n"}'
 ```
 
 Expected output:
@@ -128,8 +129,11 @@ strimzi-kafka-operator.v4.4.0  Alauda Data Services Streaming E1   4.4.0     Suc
 NAME                                        READY   STATUS    RESTARTS   AGE
 strimzi-cluster-operator-xxxxxxxxxx-xxxxx   2/2     Running   0          2m
 
-NAME                                   SERVICE                                         AVAILABLE   AGE
-v1alpha1.kafka.middleware.alauda.io    kafka-system/v1alpha1-kafka-middleware-alauda   True        2m
+NAME                                  SERVICE                                         AVAILABLE   AGE
+v1alpha1.kafka.middleware.alauda.io   kafka-system/strimzi-cluster-operator-service   True        2m
+
+kafka-artifact-v4.4.0
+4.2.2 3.8.1
 ```
 
 Once verified, proceed to [Create Instance](./functions/10-create-instance.mdx).

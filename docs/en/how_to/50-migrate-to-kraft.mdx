@@ -9,7 +9,7 @@ title: Migrate Legacy Clusters to KRaft and Kafka 4.2
 
 # Migrate Legacy Clusters to KRaft and Kafka 4.2
 
-Starting with `v4.2.x` (including **`v4.4.0`**), Alauda Data Services Streaming E1 supports **KRaft mode only** (`Kafka 4.2.2` and `3.8.1-alauda.12`). ZooKeeper mode and the legacy Kafka `2.x` Operator are not supported.
+Starting with `v4.2.x`, Alauda Data Services Streaming E1 supports **KRaft mode only**; `v4.4.0` offers Kafka `4.2.2` and `3.8.1-alauda.12`. ZooKeeper mode and the legacy Kafka `2.x` Operator are not supported.
 
 Choose the migration path matching your current cluster:
 
@@ -36,6 +36,7 @@ Choose the migration path matching your current cluster:
    ```bash
    kubectl get rdskafka -A -o custom-columns="NAMESPACE:.metadata.namespace,NAME:.metadata.name,VERSION:.spec.version,MODE:.spec.mode,PHASE:.status.phase"
    ```
+   An empty `MODE` means ZooKeeper. An instance left in ZooKeeper mode after the Operator is upgraded to `v4.4.0` is no longer reconciled: it only gets a `FailedReconcile` warning event (`kafka mode Zookeeper not supported, only support KRaft`).
 
 ### Migration Procedure (CLI)
 
@@ -78,14 +79,14 @@ Legacy Kafka `2.5.0`, `2.7.0`, and `2.8.2` instances have no in-place upgrade pa
 
 Configure [Data Synchronization](../functions/100-data-sync/10-setup.mdx) (`RdsMirrorMaker2`) on the target instance pointing at the `2.x` source cluster:
 
-- Keep `replication.policy.class: org.apache.kafka.connect.mirror.IdentityReplicationPolicy` so topic names remain identical.
-- Enable `sync.group.offsets.enabled: "true"` so consumer group offsets are periodically translated onto the target cluster.
+- Set `replication.policy.class: org.apache.kafka.connect.mirror.IdentityReplicationPolicy` in both the `sourceConnector.config` and `checkpointConnector.config` blocks so topic names remain identical (without it, target topics get a source-alias prefix).
+- Set `sync.group.offsets.enabled: "true"` in `checkpointConnector.config` so consumer group offsets are periodically translated onto the target cluster. Translated offsets never run ahead of the source group but can lag behind it, and they are not written for a group that is already active on the target.
 - Monitor MirrorMaker 2 lag (`kafka_consumer_fetch_manager_records_lag`) until replication catches up to real time.
 
 ### Step 4: Cut Over Applications
 
 1. **Stop producers** writing to the legacy `2.x` cluster.
-2. **Wait for MirrorMaker 2** replication lag to reach `0` and wait one full `sync.group.offsets.interval.seconds` cycle (default 60s) so final consumer offsets commit to the target cluster.
+2. **Wait for MirrorMaker 2** replication lag to reach `0`, then wait at least one `emit.checkpoints.interval.seconds` plus one `sync.group.offsets.interval.seconds` cycle (60 seconds each in the Web Console defaults) so final consumer offsets commit to the target cluster. Do not start consumers on the target before then.
 3. **Update client configurations** with the new target `bootstrap.servers`, `<target>-cluster-ca-cert` trust material, and target user credentials. See [Client Configuration Reference](./40-config.mdx).
 4. **Start consumers, then producers** on the new `v4.4.0` instance.
    - Because offset sync is periodic and asynchronous, consumers may re-process a small tail of recent messages; verify application idempotency.

@@ -14,8 +14,9 @@ Manage Kafka topics declaratively with `RdsTopic` resources (`middleware.alauda.
 <Directive type="note" title="Prerequisites and Key Constraints">
 - The target `RdsKafka` instance must be in `Active` (`Running`) state.
 - Every `RdsTopic` **must** carry the label `middleware.alauda.io/cluster: <instance>`. Without it, the topic is not bound to any Kafka cluster.
-- **Partitions can only increase**: Kafka does not support reducing a topic's partition count. Adding partitions changes key-to-partition hashing for keyed messages.
-- **Replication factor cannot exceed broker count**: Set `replicas` to `3` in production (or `1` on a single-node dev instance). Changing replication factor after creation requires manual partition reassignment.
+- **Partitions can only increase**: Kafka does not support reducing a topic's partition count. Adding partitions changes key-to-partition hashing for keyed messages. Lowering `spec.partitions` on an `Active` `RdsTopic` has no effect: `kafka-manager` resets it to the current count.
+- **Replication factor cannot exceed broker count and cannot be changed after creation**: Set `replicas` to `3` in production (or `1` on a single-node dev instance). Changing `spec.replicas` later turns the topic `Failed` (`Replication factor change not supported`), and replica reassignment moves replicas without changing their count.
+- `spec.partitions` and `spec.replicas` have no defaults: set both. Each `RdsTopic` name must be unique in the namespace (the Web Console prefixes it with the instance name), and no two `RdsTopic` resources may use the same `spec.topicName`.
 </Directive>
 
 ## Create a Topic
@@ -58,8 +59,21 @@ Manage Kafka topics declaratively with `RdsTopic` resources (`middleware.alauda.
   <Tab label="Web Console">
     1. Navigate to **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name***.
     2. Open the **Topic Management** tab and click **Create Topic**.
-    3. Configure **Name** (Kubernetes resource name), optional **Topic Name**, **Partitions**, **Message Replicas**, **Maximum Message Size**, and **Message Retention Period**.
+    3. Configure the topic:
+
+    | Parameter | Description |
+    | :--- | :--- |
+    | **Name** | Kubernetes resource name of the `RdsTopic`, prefixed with `<instance>-`. |
+    | **Display Name** | Optional display name. |
+    | **Topic Name** | Optional Kafka topic name, up to 63 characters: letters, numbers, `-`, `_`, and `.`. Defaults to **Name**. |
+    | **Partitions** | `1` to `1024`. Default: twice the broker count, up to `1024`. |
+    | **Message Replicas** | `2` up to the broker count. Default: `3`, or the broker count when lower. Fixed at the broker count when the instance has fewer than 3 brokers. |
+    | **Maximum Message Size** | `1` to `10240` KB (`max.message.bytes`). Default: `1024` KB. |
+    | **Message Retention Period** | `1` to `168` hours (`retention.ms`). Default: `168` hours. |
+
     4. Click **Create** and wait for the topic status to become **Running**.
+
+    The Web Console always writes **Maximum Message Size** and **Message Retention Period** into the topic's `spec.config`, so these topics do not follow the instance-wide `message.max.bytes` or `log.retention.*` parameters. Updating a topic in the Web Console changes only **Display Name** and **Partitions**; change other topic configuration through `RdsTopic.spec.config`.
   </Tab>
 </Tabs>
 
@@ -79,7 +93,7 @@ Manage Kafka topics declaratively with `RdsTopic` resources (`middleware.alauda.
   </Tab>
   <Tab label="Web Console">
     1. Open **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name*** > **Topic Management**.
-    2. Click the target ***Topic Name*** to inspect per-partition Leader, Replicas, ISR, and Storage Occupation.
+    2. Click the target topic's ***Name*** to inspect per-partition Leader, Replica, ISR, and Storage Occupation.
   </Tab>
 </Tabs>
 
@@ -114,6 +128,10 @@ Once a topic is imported into `RdsTopic`, manage its configuration and lifecycle
     ```bash
     kubectl -n <namespace> get rdstopic -l middleware.alauda.io/cluster=<instance>
     ```
+
+    To find the topics that can be imported, list the topics: an entry with no `internal: true` and an empty `managedBy.rdsTopic` has no `RdsTopic` yet.
+
+    The import is all-or-nothing: if any listed topic does not exist, is an internal topic (names starting with `__` or `strimzi.cruisecontrol.`), is already managed by an `RdsTopic`, or is declared by a `KafkaTopic` that is not ready, no `RdsTopic` is created. Each generated `RdsTopic` is named `<instance>-<topic>` (a topic name that is not a valid resource name is converted and given a hash suffix) or, for a topic a `KafkaTopic` already declares, after that `KafkaTopic`. It keeps the Kafka topic name in `spec.topicName`.
   </Tab>
   <Tab label="Web Console">
     1. Open **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name*** > **Topic Management**.
@@ -124,7 +142,11 @@ Once a topic is imported into `RdsTopic`, manage its configuration and lifecycle
 
 ## Expand Topic Partitions \{#expand-topic-partitions}
 
-Increasing partitions raises consumer parallelism (up to `10000` partitions via `kafka-apiserver`), but **cannot be reversed** and alters partition assignment for keyed producers.
+Increasing partitions raises consumer parallelism (up to `10000` partitions via `kafka-apiserver`, `1024` in the Web Console), but **cannot be reversed** and alters partition assignment for keyed producers.
+
+In `kafka-apiserver` paths, `<topic-name>` is the Kafka topic name (`spec.topicName`), while `kubectl` commands take the `RdsTopic` name. Internal topics cannot be expanded or reassigned. Expanding a topic or reassigning its replicas requires Kubernetes RBAC `get` on the `RdsKafka` and `update` on `RdsTopic` resources in the namespace.
+
+Broker IDs are Kafka node IDs: the number at the end of each broker Pod name (`<instance>-broker-<suffix>-<id>`). A new instance numbers its brokers from `0` and its controllers after them, so a broker added later takes the next unused ID: with 3 brokers and 3 controllers, the brokers are `0`–`2` and an added broker is `6`. Read the current IDs from `replicas` in the topic's partition list.
 
 <Tabs>
   <Tab label="CLI">
@@ -143,7 +165,7 @@ Increasing partitions raises consumer parallelism (up to `10000` partitions via 
     EOF
     ```
 
-    `count` is the **new total** partition count (must be greater than current). The number of listed `brokers` must be at least the topic's replication factor. `kafka-apiserver` expands Kafka first and then updates `RdsTopic.spec.partitions` automatically.
+    `count` is the **new total** partition count (must be greater than current). `brokers` is optional: without it, Kafka places the new partitions. When given, the number of listed `brokers` must be at least the topic's replication factor, and the new partitions are placed on them in turn. `kafka-apiserver` expands Kafka first and then updates `RdsTopic.spec.partitions` automatically; until that update lands, the topic can briefly show `Failed` and then recovers.
 
     **Option B — Patch `RdsTopic` directly (Kafka chooses broker placement automatically):**
 
@@ -153,7 +175,7 @@ Increasing partitions raises consumer parallelism (up to `10000` partitions via 
   </Tab>
   <Tab label="Web Console">
     1. Open **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name*** > **Topic Management**.
-    2. Click the target ***Topic Name***.
+    2. Click the target topic's ***Name***.
     3. Click **Actions** > **Add Partition**.
     4. Enter the added partition count, select target brokers (count must be `>=` replication factor), and click **Extension**.
   </Tab>
@@ -165,7 +187,7 @@ Use replica reassignment after scaling out brokers or before scaling in a broker
 
 <Tabs>
   <Tab label="CLI">
-    Submit a `PartitionReassignment` specifying **every** partition of the topic, keeping the replica count unchanged and assigning distinct broker IDs per partition:
+    Submit a `PartitionReassignment` specifying **every** partition of the topic, keeping the replica count unchanged and assigning distinct broker IDs per partition. The example spreads a three-partition topic onto broker `6`, added to brokers `0`–`2`:
 
     ```bash
     cat << EOF | kubectl create --raw "/apis/kafka.middleware.alauda.io/v1alpha1/namespaces/<namespace>/rdskafkas/<instance>/topics/<topic-name>/reassignments" -f -
@@ -174,14 +196,16 @@ Use replica reassignment after scaling out brokers or before scaling in a broker
       "kind": "PartitionReassignment",
       "spec": {
         "partitions": [
-          {"partition": 0, "replicas": [0, 1, 2]},
-          {"partition": 1, "replicas": [1, 2, 3]},
-          {"partition": 2, "replicas": [2, 3, 0]}
+          {"partition": 0, "replicas": [0, 1, 6]},
+          {"partition": 1, "replicas": [1, 6, 2]},
+          {"partition": 2, "replicas": [6, 2, 0]}
         ]
       }
     }
     EOF
     ```
+
+    A broker ID that is not a broker of the instance is rejected with the list of valid broker IDs, and a second reassignment is refused (`409`) while one is still in progress. The response means Kafka accepted the plan; the data moves in the background.
 
     Verify convergence until `inSyncReplicas` matches `replicas` for every partition:
 
@@ -191,13 +215,17 @@ Use replica reassignment after scaling out brokers or before scaling in a broker
   </Tab>
   <Tab label="Web Console">
     1. Open **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name*** > **Topic Management**.
-    2. Click the target ***Topic Name***.
+    2. Click the target topic's ***Name***.
     3. Click **Actions** > **Manage Partition**.
     4. Assign distinct broker IDs to each replica of every partition and click **Apply**.
   </Tab>
 </Tabs>
 
 ## Delete a Topic
+
+<Directive type="warning" title="Deleting an RdsTopic Deletes the Kafka Topic">
+Deleting an `RdsTopic` deletes the underlying `KafkaTopic`, and the Topic Operator then deletes the Kafka topic and all of its messages. This includes topics that were imported.
+</Directive>
 
 <Tabs>
   <Tab label="CLI">
@@ -207,7 +235,7 @@ Use replica reassignment after scaling out brokers or before scaling in a broker
   </Tab>
   <Tab label="Web Console">
     1. Open **Alauda Data Services Streaming E1** > ***Namespace*** > ***Instance Name*** > **Topic Management**.
-    2. Click **Actions** > **Delete** next to the topic (or select multiple topics and click **Batch Delete**) and confirm.
+    2. Open the ⋮ menu on the topic's row (or **Actions** on the topic's detail page) and click **Delete**, or select multiple topics and click **Batch Delete**, then confirm.
   </Tab>
 </Tabs>
 
