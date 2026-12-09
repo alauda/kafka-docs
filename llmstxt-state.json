@@ -227,11 +227,11 @@
       "updated_at": "2026-11-25T00:00:00Z"
     },
     "docs/en/intro.mdx": {
-      "sha256": "03651ebc2a4d59996207b451d7a7b2f479c68387831e072500178324c6b34849",
-      "size": 4865,
+      "sha256": "26081ade9c8110955d66ad465a8037cc4b8b65dbb8bac235c38e78d28952fb96",
+      "size": 4864,
       "description": "Introduces Apache Kafka (distributed stream processing platform with Producers, Consumers, Topics, Brokers; partitioning and replication for reliability) and the Alauda Streaming Service for Kafka — a Kubernetes-native operator that manages the full Kafka lifecycle declaratively. Enumerates key product features: KRaft mode support (combined or dedicated controller roles, faster failover), TLS encryption and user authentication/authorization, NodePort/LoadBalancer access with IPv4/IPv6 support, horizontal Broker scaling and vertical CPU/memory adjustment, smooth version upgrades with multi-replica HA, NodeSelector/Toleration/Affinity scheduling, and automated rolling scaling and zero-downtime upgrades.",
       "generation_method": "ai_agent_reading",
-      "updated_at": "2026-11-26T18:04:28Z"
+      "updated_at": "2026-12-09T09:43:09Z"
     },
     "docs/en/lifecycle_policy.mdx": {
       "sha256": "a0aff7b2bbef0f01f1be77e5795389d5e99c8109bfcc79e0f53df98771616db9",
