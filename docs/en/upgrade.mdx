@@ -28,8 +28,8 @@ For upgrading an individual Kafka instance's runtime version (for example, `3.8.
 - **About `3.8.1-alauda.12`**: Unlike the upstream community `3.8.1` shipped in `v4.1.x`, `v4.4.0`'s `3.8.1-alauda.12` is a production distribution built from Apache Kafka `3.8.1` with **13 security patches (14 CVEs)** and **13 KRaft stability backports** (not a pre-release build). Kubernetes CR fields (`Kafka.spec.kafka.version` and `ImageVersion`) keep `3.8.1` (and `RdsKafka.spec.version` uses `"3.8"`), while running brokers report `3.8.1-alauda.12`.
 </Directive>
 
-<Directive type="warning" title="Upgrade v4.1.x Instances with NodePort External Listeners to v4.4.1 or Later">
-If any Kafka instance was created by the `v4.1` Operator with a NodePort external listener, upgrade the Operator to **`v4.4.1` or later**, not `v4.4.0`. After an upgrade to `v4.4.0`, the brokers of such instances are restarted in a rolling update and the restarted brokers crash repeatedly and cannot start. See [Release Notes](./release_notes.mdx).
+<Directive type="warning" title="Upgrade v4.1.x Instances with NodePort External Listeners to v4.4.2 or Later">
+If any Kafka instance was created by the `v4.1` Operator with a NodePort external listener, upgrade the Operator to **`v4.4.2` or later**, not `v4.4.0`. After an upgrade to `v4.4.0`, the brokers of such instances are restarted in a rolling update and the restarted brokers crash repeatedly and cannot start. See [Release Notes](./release_notes.mdx).
 </Directive>
 
 ## What Changes in v4.4.0 \{#what-changes-in-v440}
