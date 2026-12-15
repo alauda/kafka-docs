@@ -136,6 +136,8 @@ Never reduce `spec.replicas` while the broker(s) being removed still host partit
 
 ## Expanding Storage Capacity \{#storage-expansion}
 
+To work out how much capacity the brokers need, see [Estimate Broker Storage](./15-storage-sizing.mdx).
+
 1. Verify that the `StorageClass` supports online expansion (`ALLOWVOLUMEEXPANSION=true`):
    ```bash
    kubectl get storageclass <storage-class-name>

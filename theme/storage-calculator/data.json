@@ -1,0 +1,171 @@
+{
+  "_comment": "Measured on Kafka 4.2.2 (KRaft) with JSON application log lines of about 462 bytes, Java producer defaults (batch.size 16384, linger.ms 5), one partition. k = allocated bytes of .log/.index/.timeindex divided by the bytes produced. kFullBatch: a producer sending as fast as it can, so that every batch is full at batch.size 16384; fullBatchRecords: the records such a batch held. Published as the k table of docs/en/how_to/15-storage-sizing.mdx.",
+  "recordBytes": 461.86,
+  "kByRate": {
+    "none": [
+      [
+        100,
+        1.147
+      ],
+      [
+        300,
+        1.0741
+      ],
+      [
+        1000,
+        1.0403
+      ],
+      [
+        3000,
+        1.0274
+      ],
+      [
+        10000,
+        1.0248
+      ]
+    ],
+    "gzip": [
+      [
+        100,
+        0.8425
+      ],
+      [
+        300,
+        0.5508
+      ],
+      [
+        1000,
+        0.3819
+      ],
+      [
+        3000,
+        0.2798
+      ],
+      [
+        10000,
+        0.2323
+      ]
+    ],
+    "snappy": [
+      [
+        100,
+        1.0731
+      ],
+      [
+        300,
+        0.744
+      ],
+      [
+        1000,
+        0.5445
+      ],
+      [
+        3000,
+        0.4238
+      ],
+      [
+        10000,
+        0.3843
+      ]
+    ],
+    "lz4": [
+      [
+        100,
+        1.0347
+      ],
+      [
+        300,
+        0.7292
+      ],
+      [
+        1000,
+        0.5487
+      ],
+      [
+        3000,
+        0.431
+      ],
+      [
+        10000,
+        0.3824
+      ]
+    ],
+    "zstd": [
+      [
+        100,
+        0.8543
+      ],
+      [
+        300,
+        0.5587
+      ],
+      [
+        1000,
+        0.3941
+      ],
+      [
+        3000,
+        0.2859
+      ],
+      [
+        10000,
+        0.2367
+      ]
+    ]
+  },
+  "kOnePerBatch": {
+    "none": 1.1551,
+    "gzip": 0.9046,
+    "snappy": 1.156,
+    "lz4": 1.1219,
+    "zstd": 0.9294
+  },
+  "kFullBatch": {
+    "none": 1.0246,
+    "gzip": 0.222,
+    "snappy": 0.3881,
+    "lz4": 0.3834,
+    "zstd": 0.2343
+  },
+  "fullBatchRecords": {
+    "none": 34.0,
+    "gzip": 107.7,
+    "snappy": 53.9,
+    "lz4": 61.9,
+    "zstd": 78.2
+  },
+  "xfsUsable": [
+    [
+      5368709120,
+      0.98747
+    ],
+    [
+      10737418240,
+      0.99374
+    ],
+    [
+      53687091200,
+      0.99875
+    ],
+    [
+      107374182400,
+      0.99937
+    ],
+    [
+      214748364800,
+      0.99951
+    ],
+    [
+      536870912000,
+      0.99951
+    ],
+    [
+      1099511627776,
+      0.99951
+    ],
+    [
+      2199023255552,
+      0.99951
+    ]
+  ]
+}
