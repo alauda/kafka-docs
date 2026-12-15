@@ -1,0 +1,406 @@
+---
+weight: 15
+i18n:
+  title:
+    en: Estimate Broker Storage
+    zh: 估算 Broker 存储
+title: Estimate Broker Storage
+---
+
+import { StorageCalculator } from '../../../theme/storage-calculator/StorageCalculator';
+
+# Estimate Broker Storage
+
+Estimate the size of each broker volume from the amount of data your producers send per day. The
+result goes into `spec.storage.size` for broker nodes and into `spec.controller.storage.size` for
+Controller + Broker shared nodes; with shared nodes and additional broker-only nodes
+(**More Broker Node**), both fields get the same size. Size the volume before going to production:
+PVC capacity can never shrink, and it can grow only if the StorageClass allows volume expansion (see
+[Expanding Storage Capacity](./10-spec-scaling.mdx#storage-expansion)). For comparison, a 5Gi volume,
+the Web Console's default for shared nodes, holds only about 0.12 GB of uncompressed data per day for
+the default 168-hour retention.
+
+## Calculator \{#calculator}
+
+Enter the instance, then each topic that receives data; **Add topic** adds another. The instance
+and topic fields are those of the **Create Kafka Instance** and **Create Topic** forms in the Web
+Console, with the same defaults; the calculator also accepts values outside the Web Console's ranges,
+and says so. For each topic you also give its daily data volume, your
+producers' compression, whether its records have keys, and its segment settings (`segment.bytes` and
+`segment.ms`), which start at the defaults: 1 GiB and 168 hours, as in both the system parameter
+template and Kafka, since topics created in the Web Console do not set them. Optionally, a topic takes
+a per-partition limit (`retention.bytes`, by default none) and a measured `k`, the bytes on disk for
+every byte sent. If the instance changes `log.segment.bytes`, `log.roll.ms` or `log.retention.bytes`,
+enter those values, because topics without their own follow the instance. When a topic's settings
+differ from the defaults, the result lists them for `RdsTopic.spec.config`. Everything else is a
+fixed assumption, listed in [What the Calculator Assumes](#assumptions).
+
+<StorageCalculator />
+
+## What the Calculator Assumes \{#assumptions}
+
+| Assumption | Value |
+| --- | --- |
+| Kafka version | `4.2` or `3.8`, which use the same storage format. Measured on `4.2.2`, spot-checked on `3.8.1`. |
+| Records | JSON application logs of about 460 bytes. Compressed, plain-text nginx access logs took 16% to 29% more space in the tests (2% to 8% more without compression). Binary, encrypted or already-compressed data hardly compresses, and records of less than about 100 bytes have more overhead: [measure `k`](#measure-k) for them. |
+| Producers | Java client defaults of Kafka 4.x (`batch.size=16384`, `linger.ms=5`), each producer sending about 1,000 records per second, or the topic's whole volume when that is less. The calculator never assumes more, so it does not use the faster rates in the table below. Without keys, a producer fills one partition at a time; with keys, its records spread over all partitions of the topic. Slower producers, many producers sharing one topic, and 3.x clients, whose `linger.ms` defaults to 0, fill smaller batches and need more space than estimated; faster producers need less (with `zstd` at 3,000 records per second, `k` is 0.29 instead of 0.39). For compressed topics, a [measured `k`](#measure-k) is more reliable. |
+| Traffic over time | Spread over the whole day; the busiest day is 1.2 times the average day. Data that arrives in bursts needs more space when the retention period is shorter than a day; the calculator then warns and says what to enter instead. |
+| Placement | Partition replicas spread evenly over the brokers, and the busiest broker holds 1.1 times the average, for uneven traffic between partitions. Brokers added later receive no existing partitions until you reassign them (see [Scaling Out Brokers](./10-spec-scaling.mdx#scale-out)), and keys that concentrate on a few partitions load their brokers more; size existing brokers by what they hold (see [Inspect Topic Partitions](../functions/30-topic.mdx)). |
+| Internal topics and metadata | 1 GiB per broker, once for all topics. `__consumer_offsets` usually takes far less, but very frequent offset commits from many consumer groups can grow it toward 50 partitions × 100 MiB × 3 replicas ÷ brokers, about 5 GiB per broker on 3 brokers, or more while closed segments wait for compaction. Transactions can grow `__transaction_state`, which has the same defaults, by as much again. For such workloads, add what these topics use on your brokers. |
+| Target utilization | Peak usage at most 70% of the volume, so 30% stays free. The PVC alert recommended in [Monitoring](../functions/75-monitor.mdx), which you create as a custom alert, fires below 20% free space; its example uses a fixed 10 GiB, so set the threshold for your volume. |
+| File system | XFS. ext4 formatted by Kubernetes leaves 1.5% to 2.5% less space. A volume formatted with the `mkfs.ext4` defaults reserves another 5% for root, which the broker cannot use. |
+| Cleanup policy | `delete`. Compacted topics and tiered storage are not covered. |
+| Deletion timing | Kafka defaults: a retention check every 5 minutes, files removed 1 minute later. |
+
+When your data or producers differ, measure `k` as described in [Measure k for Your Own Data](#measure-k)
+and enter it under **`retention.bytes` and measured `k`**.
+
+## How the Estimate Is Calculated \{#formula}
+
+A partition replica is stored as a sequence of segment files. Kafka appends to the newest (active)
+segment. It starts a new one when the next batch would exceed `segment.bytes`, or when a batch's
+timestamp is more than `segment.ms` after the first batch in the segment; both are checked only when
+records arrive. Retention deletes whole segments, oldest first:
+
+- A segment can be deleted once the **newest** record in it is older than the retention period and
+  all its records are replicated to the in-sync replicas (below the high watermark). In a partition
+  that keeps receiving records, the active segment always holds new records, so the oldest segment
+  keeps data for its retention period **plus** the time it took to fill that segment. A partition that
+  receives nothing for longer than its retention period loses its active segment too: Kafka starts an
+  empty one first.
+- With `retention.bytes`, Kafka also deletes the oldest segments while a partition is larger than the
+  limit by at least one segment, so the partition peaks at the limit plus one segment plus what is
+  written until the deletion.
+- Deletion runs every `log.retention.check.interval.ms` (default 5 minutes) and removes every
+  segment that qualifies; a deleted segment stays on disk for `log.segment.delete.delay.ms`
+  (default 1 minute). Under load, a check or deletion can take longer.
+- Retention uses the record timestamps, which by default the producers set (`CreateTime`). Records
+  with old timestamps can be deleted sooner, and records with timestamps ahead of the broker clock
+  later: Kafka 4.2 accepts them up to 1 hour ahead by default, Kafka 3.8 without limit. With short
+  retention periods, check the producers' clocks.
+- Index files take up to about 0.5% of the data, and at least 4 KiB each; the measured `k` values
+  include them. The 10 MiB index files of the active segment are sparse and do not consume that
+  space.
+
+The calculator therefore computes, for each topic, with all times in seconds:
+
+```text
+r            = daily volume × 1.2 × k ÷ 86400 ÷ partitions      on-disk bytes per second, one partition
+t_fill       = min(segment.bytes ÷ r, segment.ms)                time a segment stays open
+retained     = min(r × retention, retention.bytes)               data one partition keeps
+peak         = retained + r × (t_fill + 300 + 60)                one partition replica
+m            = ceil(partitions × Message Replicas ÷ brokers)      partition replicas per broker
+topic peak   = m × (peak × 1.1 + 20 KiB)                          per broker
+```
+
+and for the broker:
+
+```text
+used         = sum of the topic peaks + 1 GiB
+storage size = used ÷ 0.7 ÷ usable share of the file system, rounded up to whole GiB
+```
+
+The calculator shows, for each topic, how long a segment stays open and whether `segment.bytes` or
+`segment.ms` closes it, and warns when it stays open for more than a quarter of the time the
+partition keeps data, and when the busiest partitions, 1.1 times the average, reach
+`retention.bytes` before the retention period ends. The 20 KiB per partition replica is a planning allowance for its other files,
+which measured 12 KiB. The usable share of the file system is the XFS measurement for the size nearest to the
+result.
+
+`k` is the number of bytes on disk for every byte sent. It covers compression and Kafka's record
+format, and it depends on how many records each batch holds as much as on the codec. For the
+JSON records above, at the Java client defaults:
+
+| Records per second, one producer to one partition | No compression | `gzip` | `snappy` | `lz4` | `zstd` |
+| --- | --- | --- | --- | --- | --- |
+| 10 or fewer (one record per batch) | 1.16 | 0.90 | 1.16 | 1.12 | 0.93 |
+| 100 | 1.15 | 0.84 | 1.07 | 1.03 | 0.85 |
+| 300 | 1.07 | 0.55 | 0.74 | 0.73 | 0.56 |
+| 1,000 | 1.04 | 0.38 | 0.54 | 0.55 | 0.39 |
+| 3,000 | 1.03 | 0.28 | 0.42 | 0.43 | 0.29 |
+| 10,000 | 1.02 | 0.23 | 0.38 | 0.38 | 0.24 |
+
+Between these rates the calculator interpolates on a logarithmic scale, up to the 1,000 records per
+second it assumes for each producer; the faster rates show what faster producers achieve. The
+one-record-per-batch values are measured; that they hold up to 10 records per second is an assumption.
+
+### How the Estimate Was Tested \{#tested}
+
+The formula and the `k` values come from tests on Kafka `4.2.2` with generated JSON and nginx log
+lines, written to an ext4 volume. To observe many deletion cycles, the tests ran at a reduced time
+scale: retention periods of 2 to 4 minutes and segments of 1 to 64 MiB, which the formula takes as
+parameters, with a retention check every 2 seconds and a delete delay of 1 second in most runs. In
+three validation runs designed after the formula was set, nothing consumed the data, and the peak
+matched measured disk usage within 1.6% given each run's measured write rate, and within 5.6% with `k`
+measured for that run's kind of data. The JSON table above, applied to the run with nginx logs, would
+have underestimated that peak by 18%, so measure `k` for other data. These runs check the peak for a
+given write rate, not the whole recommendation for a production workload.
+
+Not tested: volumes of particular CSI drivers, clients other than the Java client, and real
+customer logs, which may compress differently from generated ones.
+
+### Worked Example \{#example}
+
+The calculator opens with 100 GB per day, no compression, 3 brokers with dedicated controller nodes,
+6 partitions, 3 Message Replicas and 168 hours of retention:
+
+| Step | Value |
+| --- | --- |
+| `k` | 1.0403 (each producer sends about 1,000 records per second) |
+| `r` | 100 GB × 1.2 × 1.0403 ÷ 86400 ÷ 6 = 240.8 KB/s |
+| `t_fill` | min(1 GiB ÷ 240.8 KB/s, 168 h) = 1.2 h |
+| Replicas per broker | ceil(6 × 3 ÷ 3) = 6 |
+| Used per broker | 813.8 GiB of retained data + 6 GiB for the oldest segments + 0.5 GiB of deletion lag + 82 GiB for uneven traffic between partitions + 1 GiB = 903.4 GiB (from unrounded values) |
+| `spec.storage.size` | 903.4 GiB ÷ 0.7 ÷ 0.9995 = 1291.1 GiB, rounded up to 1292Gi |
+
+Other daily volumes with the same instance and topic:
+
+| Daily volume | Compression | `k` | Storage size | Suggested segments | Storage size with them |
+| --- | --- | --- | --- | --- | --- |
+| 1 GB | None | 1.15 | 26Gi | 64 MiB, 24 h | 17Gi |
+| 1 GB | `zstd` | 0.89 | 22Gi | 32 MiB, 24 h | 13Gi |
+| 10 GB | None | 1.07 | 144Gi | 512 MiB, 24 h | 139Gi |
+| 10 GB | `zstd` | 0.56 | 80Gi | 256 MiB, 24 h | 73Gi |
+| 100 GB | None | 1.04 | 1292Gi | 1 GiB, 24 h | 1292Gi |
+| 100 GB | `zstd` | 0.39 | 496Gi | 1 GiB, 24 h | 496Gi |
+| 500 GB | None | 1.04 | 6413Gi | 1 GiB, 24 h | 6413Gi |
+| 500 GB | `zstd` | 0.39 | 2436Gi | 1 GiB, 24 h | 2436Gi |
+
+At 1 GB per day the producers send about 30 records per second in total, so batches hold about one
+record and `zstd` saves little. A 5Gi volume holds about 0.12 GB per day without compression and
+0.15 GB with `zstd`.
+
+## How Topics and Partitions Affect the Size \{#topics-and-partitions}
+
+How the data is split into topics and partitions does not change how much data is retained, but it
+changes three other things:
+
+- **One extra segment per partition replica.** Each partition replica can hold one segment
+  beyond its retention period. With the default 1 GiB segments and 168-hour roll time, more
+  partitions mean more of these segments, up to nearly one more retention period of data. Smaller
+  segments ([Choose Segment Settings](#segments)) remove most of this.
+- **Keys.** With keys, each partition receives only part of a producer's records, so batches hold
+  fewer records and compress worse. The calculator assumes that the keys spread evenly; a few keys
+  with most of the records load their partitions more. Without keys, the partition count hardly
+  affects `k`.
+- **File count.** Each segment uses two memory map areas, and the Linux default
+  `vm.max_map_count` is 65530 per broker process, which also uses maps for other purposes. The
+  calculator suggests segments that stay within half of that where possible, and warns when the
+  entered settings exceed half.
+
+The same topic with 100 GB per day, 3 brokers, 3 Message Replicas and 168 hours of retention, spread
+over more partitions:
+
+| Partitions | No compression, default segments | No compression, suggested segments | `zstd` without keys, suggested segments | `zstd` with keys, suggested segments |
+| --- | --- | --- | --- | --- |
+| 6 | 1292Gi | 1292Gi | 496Gi | 894Gi (`k` = 0.72) |
+| 30 | 1329Gi | 1329Gi | 511Gi | 1145Gi (`k` = 0.89) |
+| 300 | 1754Gi | 1341Gi | 502Gi | 1175Gi (`k` = 0.93) |
+| 1000 | 2562Gi | 1380Gi | 536Gi | 1244Gi (`k` = 0.93) |
+
+At 1000 partitions the suggested segments are twice the size the 5% rule gives, to stay within
+half of `vm.max_map_count`.
+
+The number of topics matters only through their partitions and their own settings: a topic adds
+about 12 KiB per partition replica (its files and directory) and a few records to the KRaft metadata. Each topic's
+replicas are placed on the brokers separately, so a topic whose partition replicas do not divide
+evenly by the broker count puts one more on some brokers; the calculator counts the larger share for
+every broker.
+
+## If Consumers Stop or Traffic Grows \{#margins}
+
+Reading records does not free space: Kafka deletes segments by retention whether or not anyone has
+read them, and in the [tests behind the calculator](#tested) nothing consumed the data and usage
+stayed at the predicted peak. Consumers write only offset commits and group metadata, to
+`__consumer_offsets`. What a
+consumer outage costs is data, not space: unread records are deleted once they are older than the
+retention period. A consumer that was already behind when it stopped has less time than that (see
+[Troubleshoot Consumer Lag](../trouble_shooting/30-consumer-lag.mdx) to measure how far behind it
+is), and with `retention.bytes` a traffic surge deletes records sooner. The calculator shows the
+shortest retention period of the topics for comparison.
+
+The volume grows past its planned peak in two cases, which the calculator shows under
+**Time margins**:
+
+- **Retention is set to unlimited** (`retention.ms: "-1"` through the CLI), for example to keep data
+  for a stopped consumer. The busiest broker then grows by its whole write rate, except that a topic
+  with `retention.bytes` stops at its limit, which still applies. The calculator shows the hours until
+  20% is free, when the recommended alert fires, and until the volume is full.
+- **Producers send twice the planned volume.** Each topic grows just as fast until it reaches its peak
+  for the doubled volume. The calculator shows that peak for all topics together, or the hours until
+  20% is free or the volume is full.
+
+In the default example (100 GB per day, 168 hours), the busiest broker receives 5.3 GiB per hour.
+With unlimited retention, 20% is free after about 24 hours and the volume is full after about
+73 hours. Twice the traffic would need about 1,800 GiB, so it also fills the volume after about
+73 hours. For a longer margin, plan for a lower utilization than 70%.
+
+## Measure k for Your Own Data \{#measure-k}
+
+`k` depends on your records and on how your producers batch them, so measure it with the producers
+used in production. Create a test topic with the partition count and `compression.type` of the
+production topic, which nothing else writes to, and turn off deletion in its `RdsTopic.spec.config`
+(`retention.ms: "-1"` and `retention.bytes: "-1"`): replayed records with old timestamps would
+otherwise expire at once, and a topic without its own `retention.bytes` follows the instance. Send a known amount of real data through the production producer configuration at about the
+production rate: for example, replay a log file of known size through the same producer or log
+shipper. The bytes sent are the size of the record keys and values before compression, such as the
+size of the file.
+
+Wait until the producers have finished and no partition is under-replicated (a missing replica makes
+the result too small). Then add up the size of the topic's partition replicas on all brokers (the
+last command, `jq`, runs on your workstation):
+
+```bash
+POD=$(kubectl -n <namespace> get pods -l strimzi.io/cluster=<instance>,strimzi.io/broker-role=true -o name | head -n1)
+kubectl -n <namespace> exec "$POD" -c kafka -- \
+  /opt/kafka/bin/kafka-log-dirs.sh --bootstrap-server <instance>-kafka-bootstrap:9092 \
+  --describe --topic-list <topic> \
+  | tail -n 1 | jq '[.brokers[].logDirs[].partitions[] | select(.isFuture | not) | .size] | add'
+```
+
+`k` is that sum divided by the topic's replication factor and by the bytes sent. Without `jq`, add up
+the `size` fields of the JSON that `kafka-log-dirs.sh` prints. `size` counts the segment files only;
+the index files add up to about 0.5%. The `plain` listener (`9092`) exists only if
+`spec.kafka.listeners.plain` is set; otherwise, and for authentication, see
+[Testing from inside the cluster](./40-config.mdx#testing-from-inside-the-cluster). Log shippers such
+as Filebeat, Fluent Bit or Vector batch differently from the Java client, so measure `k` for them.
+Delete the test topic afterwards.
+
+## Reduce the Storage \{#reduce}
+
+The retention period, the segment settings and `retention.bytes` are fields of each topic, so the
+size shows their effect directly. Under the segment fields, the calculator suggests segment settings
+for the topic's volume and retention when they save space or memory maps, and **Use** enters them.
+Under **Ways to reduce the size**, it shows what compression, producer batching and fewer replicas
+would do, each on its own; enter one in the form to see the others on top of it. The changes differ in
+what they give up:
+
+- **Compress with `zstd`** keeps the same data and costs producer CPU: set `compression.type=zstd`
+  in the producers. Setting `compression.type: zstd` on the topic (`RdsTopic.spec.config`) or the
+  instance (`spec.config`) instead makes the brokers compress or recompress batches that arrive with
+  another codec, which costs broker CPU and was not measured; [measure `k`](#measure-k) afterwards.
+  Compression saves little while batches hold few records: 1.2 on average at 100 records per second
+  per partition, and one at 10 or fewer.
+- **Smaller segments** keep the same data in more files; see [Choose Segment Settings](#segments).
+  At small volumes they save the most.
+- **Larger producer batches** keep the same data and add latency: a higher `linger.ms` lets each
+  batch collect records for longer. Full 16 KiB batches of the JSON records above take 1.02 bytes per
+  byte sent without compression, 0.22 with `gzip`, 0.39 with `snappy`, 0.38 with `lz4` and 0.23 with
+  `zstd`. A full batch held 78 records with `zstd` (34 without compression), so collecting one takes
+  about 80 ms at 1,000 records per second to one partition but over 2 seconds at 30; `linger.ms` would
+  need to be about that long, and the Java client needs `delivery.timeout.ms` (120 seconds by default)
+  to exceed `linger.ms` plus `request.timeout.ms`. The calculator shows this time for each topic but no
+  size, because batches were measured only at the producer defaults and when full; measure `k` after
+  the change.
+- **Fewer partitions for keyed records** keep the same data: with keys, each partition receives only
+  part of a producer's records, so its batches are smaller and compress worse (see
+  [How Topics and Partitions Affect the Size](#topics-and-partitions)). Partitions can be added later
+  but not removed.
+- **A shorter retention period** keeps less data, and a consumer that falls behind loses unread
+  records sooner. Lower the segment settings with it: while a partition keeps receiving records,
+  Kafka cannot delete its open segment, which closes only at `segment.bytes` or after `segment.ms`.
+  With the default 1 GiB and 168 hours, a partition that does not fill a segment within the new
+  retention period keeps data for up to the roll time beyond it, so `retention.ms` alone saves little
+  at small volumes;
+  the calculator warns about this and suggests the segment settings. The Web Console sets the retention
+  period only when it creates a topic; set `retention.ms`, `segment.bytes` and `segment.ms` in
+  `RdsTopic.spec.config`, as the calculator lists them.
+- **A [`retention.bytes`](#retention-bytes) limit below what a partition retains** keeps less data in
+  the same way, by size instead of time; the calculator warns how many hours of data the busiest
+  partitions then keep.
+- **2 Message Replicas instead of 3** keep fewer copies: with all replicas in sync, the data survives
+  the loss of one broker instead of two. With `min.insync.replicas: 2`, producers that use `acks=all`
+  cannot write to a partition while one of its 2 brokers restarts, as in every rolling restart. Message Replicas are set when a topic is created and
+  cannot change afterwards; keep 3 for production data.
+- **More brokers** usually make each volume smaller. The total over all brokers stays about the same or
+  grows, because each broker's share of a topic's partition replicas is rounded up.
+
+The 70% target utilization and the factors for the busiest day and the busiest partition are safety margins,
+not savings: lowering them shortens the [time margins](#margins) instead.
+
+With the instance and topic of the worked example, each change on its own:
+
+| Daily volume | Compression | Storage size | With `zstd` | Suggested segments | Retention of 84 hours with suggested segments (default segments) | 2 Message Replicas |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 GB | None | 26Gi | 22Gi | 17Gi | 9Gi (19Gi) | 18Gi |
+| 1 GB | `zstd` | 22Gi | — | 13Gi | 8Gi (17Gi) | 16Gi |
+| 10 GB | None | 144Gi | 80Gi | 139Gi | 70Gi (78Gi) | 96Gi |
+| 10 GB | `zstd` | 80Gi | — | 73Gi | 38Gi (46Gi) | 54Gi |
+| 100 GB | None | 1292Gi | 496Gi | 1292Gi | 652Gi (652Gi) | 862Gi |
+| 100 GB | `zstd` | 496Gi | — | 496Gi | 254Gi (254Gi) | 332Gi |
+
+At 1 GB per day the data is so small that one segment per partition matters most; at 100 GB per day,
+compression and retention do.
+
+## Choose Segment Settings \{#segments}
+
+Every partition replica can hold one segment beyond its retention period, so the default 1 GiB
+segments cost up to `m × 1 GiB` per broker. A partition that keeps receiving records but does not fill
+a segment within the retention period starts a new segment only after the roll time: with the default
+168 hours and a 168-hour retention, such a partition keeps up to twice its retention.
+
+Under each topic's segment fields, the calculator suggests, as chosen targets rather than measured
+optimums:
+
+- A segment size near 5% of what one partition retains (`r × retention`, or `retention.bytes` when
+  that is less), rounded down to a power of two between 16 MiB and 1 GiB.
+- A segment roll time of one seventh of the time a partition keeps data (24 hours for 168 hours, and
+  in steps of 15 minutes below 7 hours), which limits slow partitions to about 8 days of data.
+
+Smaller segments mean more files, and each segment uses two memory map areas. When the segments of all
+topics would use more than half of the default `vm.max_map_count` (65530), the calculator suggests
+larger segments, and longer roll times for partitions whose segments close by time, up to 1 GiB and
+the retention period. It offers no suggestion that would exceed half together with the other topics'
+entered settings, and it warns when the entered settings exceed half: then raise the limit on the nodes
+or use fewer partitions.
+
+Keep `segment.bytes` at least the topic's **Maximum Message Size**, up to 10 MiB in the Web Console:
+Kafka rejects a record batch larger than a segment (`RecordBatchTooLargeException`). Of the suggested
+sizes, even the smallest, 16 MiB, is above it.
+
+Set them per topic in `RdsTopic.spec.config` as `segment.bytes` and `segment.ms`, as the calculator
+lists them, or for every topic without its own values in the instance parameters (`spec.config`) as
+`log.segment.bytes` and `log.roll.ms`; see [Parameter Configuration](../functions/40-parameter.mdx)
+for how each one is applied. Prefer `log.roll.ms` to `log.roll.hours`, which requires a rolling
+restart and is overridden by `log.roll.ms`.
+
+## Optional: Cap Partitions with `retention.bytes` \{#retention-bytes}
+
+`retention.bytes` (per partition) makes Kafka delete a partition's oldest segments once the
+partition grows beyond the limit, even before the retention period ends. It lowers the risk that a
+traffic surge fills the volume but does not rule it out: deletion runs only every 5 minutes, a
+partition can exceed its limit by one segment and by what is written until the next check, and
+partitions without a limit keep growing. Create the PVC alert, and keep room to expand the volume.
+
+Enter it under **`retention.bytes` and measured `k`** to see its effect. A limit below
+`1.1 × r × retention`, the most a partition is planned to keep, keeps less data than the retention
+period, and the calculator warns how many hours of data the busiest partitions then keep. A limit
+above it leaves the planned size unchanged but caps what a surge adds, which
+**Twice the planned traffic** shows.
+
+To use it as a guard that planned traffic should not reach, divide the volume between the topics in
+proportion to their peaks, which the calculator lists per topic:
+
+```text
+budget          = usable space × 0.9 − 1 GiB                                  per broker, all topics
+topic budget    = budget × topic peak ÷ sum of the topic peaks
+retention.bytes = topic budget ÷ (m × 1.1) − segment.bytes − surge rate × 360 s
+```
+
+The usable space is what `df` reports for the volume: nearly all of it, but 1% less on a 5Gi XFS
+volume. The factor 0.9 keeps the guard short of a full volume while still above 80%, where the PVC
+alert at 20% free space fires first. `m` is the topic's partition replicas per broker, and
+`surge rate` the highest on-disk write rate per partition that the guard should absorb, at least
+`1.1 × r`. Check that the result is larger than `1.1 × r × retention`; otherwise the busiest
+partitions lose data within the retention period under planned traffic.
+Set it per topic in `RdsTopic.spec.config`. See
+[Troubleshoot Disk Pressure](../trouble_shooting/40-disk-and-client-errors.mdx) for lowering
+retention when a volume is already full.
+
+## Controller Storage \{#controller-storage}
+
+With dedicated controller nodes, `spec.controller.storage.size` holds only the KRaft metadata log,
+which does not depend on the data volume. In the tests it grew by about 13 MB per day; with
+the default settings Kafka would keep about 7 to 14 days of it, plus snapshots. These limits are soft,
+and frequent topic, partition and configuration changes make the log grow faster. Brokers also keep a
+copy of the log on their data volume, which the 1 GiB of internal topics and metadata covers.

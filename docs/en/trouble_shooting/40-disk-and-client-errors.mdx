@@ -44,7 +44,7 @@ Determine whether:
 
 Because **`log.retention.ms`** and **`log.retention.bytes`** are **Dynamic** broker configs (unlike `log.retention.hours`, which triggers a rolling restart!), you can reclaim space immediately without restarting healthy brokers:
 
-**Option A — Shorten retention on the single largest topic first (smallest blast radius, and the only option that works for topics created in the Web Console, which always set their own `retention.ms`):**
+**Option A — Shorten retention on the single largest topic first (smallest blast radius, and the only one of the two options that shortens the retention period of topics created in the Web Console, which always set their own `retention.ms`):**
 
 ```bash
 # Reduce retention to 24 hours (86400000 ms) or cap partition size to 5 GiB on one RdsTopic
@@ -63,7 +63,7 @@ kubectl -n <namespace> patch rdskafka <instance> --type=merge \
 This applies only to topics without their own `retention.ms`. On an instance whose minor version upgrade is still pending under the Manual policy, any `RdsKafka` spec change also applies that upgrade and rolls the Pods; prefer Option A there.
 
 <Directive type="note" title="Why Space May Not Drop Immediately">
-Kafka never deletes the **active (currently open)** log segment—it only deletes **closed** segments after `log.retention.check.interval.ms` (default 5 minutes) plus `log.segment.delete.delay.ms` (default 1 minute). If a low-traffic topic holds a single 1 GiB active segment, lower `log.segment.bytes` / `log.roll.ms` (both dynamic) or wait for segment roll.
+While a partition keeps receiving records, Kafka cannot delete its **active (currently open)** log segment, only segments that have closed. Closed segments are deleted within `log.retention.check.interval.ms` (default 5 minutes) plus `log.segment.delete.delay.ms` (default 1 minute) once they qualify. If a low-traffic topic keeps writing into a single 1 GiB active segment, lower `log.segment.bytes` / `log.roll.ms` (both dynamic): a segment already past the new limit closes when the next records arrive. A partition that has received nothing for longer than its retention period loses its active segment too.
 </Directive>
 
 ### Step 3: Permanent Remediation
@@ -71,7 +71,7 @@ Kafka never deletes the **active (currently open)** log segment—it only delete
 1. **Expand PVC capacity online**: If your `StorageClass` supports `allowVolumeExpansion: true`, increase `spec.storage.size` (brokers) or `spec.controller.storage.size` (controllers, and the shared nodes in Combined mode) via [Update Instance](../functions/50-update-instance.mdx#expand-storage-capacity).
 2. **Rebalance skewed partitions**: Move large partitions off the overloaded broker onto brokers with free capacity ([Scaling, Sizing, and Rebalancing](../how_to/10-spec-scaling.mdx#scale-out)).
 3. **Enable compression**: Configure producer compression (`lz4` or `zstd`) with broker `compression.type: producer` to cut disk and network usage significantly.
-4. **Prevent future exhaustion**: Set both `log.retention.ms` and a per-partition `log.retention.bytes` ceiling, and configure the PVC available-space alert in [Monitoring and Alerts](../functions/75-monitor.mdx).
+4. **Prevent future exhaustion**: Set both `log.retention.ms` and a per-partition `log.retention.bytes` ceiling, and configure the PVC available-space alert in [Monitoring and Alerts](../functions/75-monitor.mdx). To size the volume and segments from the expected traffic, see [Estimate Broker Storage](../how_to/15-storage-sizing.mdx).
 
 ---
 
