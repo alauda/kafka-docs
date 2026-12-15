@@ -20,8 +20,12 @@ releaseNotes:
     mw-kafka-v4.4.0-fixed: |
       status in (Done, Resolved, 完成) AND (labels not in (安全问题) OR labels is EMPTY) AND project = ECO AND fixVersion = Kafka-v4.4.0 AND ReleaseNotesStatus = Publish
     mw-kafka-v4.4.0-known: |
-      project = ECO AND type = Bug AND ReleaseNotesStatus = Publish AND affectedVersion in (Kafka-v4.4.0) AND fixVersion is EMPTY
+      project = ECO AND type = Bug AND (labels not in (安全问题) OR labels is EMPTY) AND ReleaseNotesStatus = Publish AND affectedVersion in (Kafka-v4.4.0) AND fixVersion is EMPTY
     mw-kafka-v4.4.2-fixed: |
       status in (Done, Resolved, 完成) AND (labels not in (安全问题) OR labels is EMPTY) AND project = ECO AND fixVersion = Kafka-v4.4.2 AND ReleaseNotesStatus = Publish
     mw-kafka-v4.4.2-known: |
-      project = ECO AND type = Bug AND ReleaseNotesStatus = Publish AND affectedVersion in (Kafka-v4.4.2) AND fixVersion is EMPTY
+      project = ECO AND type = Bug AND (labels not in (安全问题) OR labels is EMPTY) AND ReleaseNotesStatus = Publish AND affectedVersion in (Kafka-v4.4.2) AND fixVersion is EMPTY
+    mw-kafka-v4.4.3-fixed: |
+      status in (Done, Resolved, 完成) AND (labels not in (安全问题) OR labels is EMPTY) AND project = ECO AND fixVersion = Kafka-v4.4.3 AND ReleaseNotesStatus = Publish
+    mw-kafka-v4.4.3-known: |
+      project = ECO AND type = Bug AND (labels not in (安全问题) OR labels is EMPTY) AND ReleaseNotesStatus = Publish AND affectedVersion in (Kafka-v4.4.3) AND fixVersion is EMPTY
