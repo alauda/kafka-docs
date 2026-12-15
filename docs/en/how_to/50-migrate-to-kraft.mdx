@@ -327,7 +327,7 @@ Legacy Kafka `2.5.0`, `2.7.0`, and `2.8.2` instances have no in-place upgrade pa
 
 ### Step 2: Provision Target Instance and Users
 
-1. Create a new `v4.4.0` KRaft `RdsKafka` instance (`4.2` or `3.8`). See [Create Instance](../functions/10-create-instance.mdx).
+1. Create a new `v4.4.0` KRaft `RdsKafka` instance (`4.2` or `3.8`), with storage for the migrated data and the traffic after it. See [Create Instance](../functions/10-create-instance.mdx) and [Estimate Broker Storage](./15-storage-sizing.mdx).
 2. Recreate all Kafka users and ACLs on the target instance via [User Management](../functions/20-user.mdx).
    - Note: Each new instance has its own Cluster CA (`<target>-cluster-ca-cert`) and issues new mTLS client certificates.
 

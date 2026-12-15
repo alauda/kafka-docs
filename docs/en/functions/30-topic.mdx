@@ -77,6 +77,8 @@ Manage Kafka topics declaratively with `RdsTopic` resources (`middleware.alauda.
   </Tab>
 </Tabs>
 
+The data volume, partitions, replicas, retention period and segment settings of a topic decide how much broker storage it needs. Before you create a large topic or lengthen retention, check that the volumes can hold it: see [Estimate Broker Storage](../how_to/15-storage-sizing.mdx).
+
 ## Inspect Topic Partitions
 
 <Tabs>
