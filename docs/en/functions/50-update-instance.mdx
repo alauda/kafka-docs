@@ -74,7 +74,7 @@ If the instance uses the Manual minor version upgrade policy and an upgrade is p
 
 ## Expand Storage Capacity \{#expand-storage-capacity}
 
-Online storage expansion requires a `StorageClass` with `allowVolumeExpansion: true`. Storage capacity **can only increase**. In the CLI, Strimzi ignores a smaller size and reports a `KafkaStorage` warning condition, and a `StorageClass` without `allowVolumeExpansion: true` produces a `PvcResizingWarning`; in both cases the instance stays `Active` while `spec.storage.size` and the PVC size differ. In Combined mode, expand the shared nodes through `spec.controller.storage.size`; `spec.storage.size` affects only additional broker-only nodes.
+Online storage expansion requires a `StorageClass` with `allowVolumeExpansion: true`. Storage capacity **can only increase**. In the CLI, Strimzi ignores a smaller size and reports a `KafkaStorage` warning condition, and a `StorageClass` without `allowVolumeExpansion: true` produces a `PvcResizingWarning`; in both cases the instance stays `Active` while `spec.storage.size` and the PVC size differ. In Combined mode, expand the shared nodes through `spec.controller.storage.size`; `spec.storage.size` affects only additional broker-only nodes. To work out the new size, see [Estimate Broker Storage](../how_to/15-storage-sizing.mdx).
 
 <Tabs>
   <Tab label="CLI">
