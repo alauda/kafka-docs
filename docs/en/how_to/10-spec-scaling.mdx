@@ -34,6 +34,8 @@ Kafka relies heavily on the Linux OS Page Cache for sequential writes and zero-c
 | **Standard Production** | 3 (Dedicated) | 3 (Dedicated) | `2–4` / `4–8 GiB` | `1` / `2 GiB` | `100+ GiB` SSD |
 | **High Throughput** | 5+ (Dedicated) | 3 (Dedicated) | `4–8` / `16–32 GiB` | `2` / `4 GiB` | `500+ GiB` local SSD |
 
+The broker PVC sizes are starting points. The size you need depends on your data: 100 GB of uncompressed data per day on 3 brokers, with 3 replicas and 168 hours of retention, already needs about 1,300 GiB per broker. Work it out with [Estimate Broker Storage](./15-storage-sizing.mdx).
+
 To override the automatic 25% heap ratio explicitly:
 
 ```yaml
@@ -135,6 +137,8 @@ Never reduce `spec.replicas` while the broker(s) being removed still host partit
 5. **Clean up unused PVCs** if `deleteClaim: false` left the retiring broker's PVC behind.
 
 ## Expanding Storage Capacity \{#storage-expansion}
+
+To work out how much capacity the brokers need, see [Estimate Broker Storage](./15-storage-sizing.mdx).
 
 1. Verify that the `StorageClass` supports online expansion (`ALLOWVOLUMEEXPANSION=true`):
    ```bash

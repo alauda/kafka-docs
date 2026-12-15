@@ -73,9 +73,11 @@ Manage Kafka topics declaratively with `RdsTopic` resources (`middleware.alauda.
 
     4. Click **Create** and wait for the topic status to become **Running**.
 
-    The Web Console always writes **Maximum Message Size** and **Message Retention Period** into the topic's `spec.config`, so these topics do not follow the instance-wide `message.max.bytes` or `log.retention.*` parameters. Updating a topic in the Web Console changes only **Display Name** and **Partitions**; change other topic configuration through `RdsTopic.spec.config`.
+    The Web Console always writes **Maximum Message Size** and **Message Retention Period** into the topic's `spec.config`, so these topics do not follow the instance-wide `message.max.bytes`, `log.retention.ms` or `log.retention.hours`. They still follow `log.retention.bytes` and the segment parameters (`log.segment.bytes`, `log.roll.ms`) unless they set their own. Updating a topic in the Web Console changes only **Display Name** and **Partitions**; change other topic configuration through `RdsTopic.spec.config`.
   </Tab>
 </Tabs>
+
+The data volume, partitions, replicas, retention period and segment settings of a topic decide how much broker storage it needs. Before you create a large topic or lengthen retention, check that the volumes can hold it: see [Estimate Broker Storage](../how_to/15-storage-sizing.mdx).
 
 ## Inspect Topic Partitions
 

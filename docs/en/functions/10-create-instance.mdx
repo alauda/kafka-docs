@@ -18,6 +18,7 @@ This guide explains how to create a Kafka instance (`RdsKafka`) in **Alauda Data
 
 - The **Alauda Data Services Streaming E1 Operator** (`v4.4.0`) is installed and `Succeeded`. See [Install](../installation.mdx).
 - A `StorageClass` supporting `ReadWriteOnce` dynamic provisioning is available (with `allowVolumeExpansion: true` recommended).
+- You know how much storage each broker needs. PVC capacity cannot be reduced later, and the sizes in the examples below are only examples: work out yours from the daily data volume with [Estimate Broker Storage](../how_to/15-storage-sizing.mdx).
 - For a 3-node cluster, at least **3 schedulable worker nodes** are available (default Pod anti-affinity schedules one broker per host).
 
 ## Create a Production Kafka Instance (Dedicated KRaft)
@@ -136,7 +137,7 @@ Dedicated mode separates the 3-node KRaft controller quorum from the broker pool
        | **Basic Info** | **Name** / **Version** / **Architecture** | Name: at most 30 characters, starting with a lowercase letter and ending with a letter or number; only lowercase letters, numbers, and `-`. Choose version `4.2` (default) or `3.8`. **Architecture** offers the single option **KRaft Mode**. |
        | **Parameters** | **Parameter Templates** | Choose a system or custom template; its parameters are copied into the instance once, so later edits to the template do not change the instance. For custom templates, see <ExternalSiteLink name="acp" href="/appservice/unified-om/para-template-mgt/index" children="Parameter Template Management" />. |
        | **Kafka Nodes** | **Broker Nodes** / **Controller Nodes** | The form starts in the dedicated layout (**Broker Nodes** and **Controller Nodes** tabs). Click **click to switch to the Controller and Broker shared node configuration** for **Controller + Broker Shared Node** (Combined mode). The form requires at least **3** brokers (at most 30) and at least **3** controller nodes, and the controller count must be **odd**. |
-       | **Kafka Nodes** | CPU, memory, and **StorageClass** | Size CPU, memory, and storage per node. The controller nodes use the same **StorageClass** as the brokers (with the CLI the two can differ). The Operator allocates 25% of container memory to JVM heap by default, leaving 75% for OS Page Cache. |
+       | **Kafka Nodes** | CPU, memory, and **StorageClass** | Size CPU, memory, and storage per node; to size broker storage from your data volume, see [Estimate Broker Storage](../how_to/15-storage-sizing.mdx). The controller nodes use the same **StorageClass** as the brokers (with the CLI the two can differ). The Operator allocates 25% of container memory to JVM heap by default, leaving 75% for OS Page Cache. |
        | **Connection Configuration** | **Authentication**, **Access within the Cluster**, **Access from outside the Cluster** | Turn on **Authentication** and **Link encryption** for production; with link encryption on, choose **SCRAM-SHA-512** or **TLS** authentication. For NodePort you can tick **Specific host ports** (ports cannot be swapped in one step on later updates). |
        | **Scheduling Configuration** | **Node Labels** / **Pod Toleration** | Restrict placement to labeled or tainted nodes. Dedicated mode needs at least `max(brokers, controllers)` matching nodes; Combined mode needs at least shared nodes plus additional broker-only nodes. |
 
@@ -198,7 +199,7 @@ In Combined mode, each Pod serves both `controller` and `broker` roles, reducing
   <Tab label="Web Console">
     1. Open **Alauda Data Services Streaming E1** > ***Namespace*** > **Create Kafka Instance**.
     2. In the **Kafka Nodes** section, click **click to switch to the Controller and Broker shared node configuration**.
-    3. Set **Shared Nodes** to `3` (must be odd) and configure CPU, memory, and storage. Leave **More Broker Node** at `0` unless you want additional broker-only nodes.
+    3. Set **Shared Nodes** to `3` (must be odd) and configure CPU, memory, and storage. The shared nodes also store the topic data, and the default `5Gi` holds only very small volumes, so [estimate the storage](../how_to/15-storage-sizing.mdx) first. Leave **More Broker Node** at `0` unless you want additional broker-only nodes.
     4. Complete **Access Method**, **Parameters**, and **Scheduling Configuration**, then click **Create**.
   </Tab>
 </Tabs>

@@ -84,7 +84,7 @@ The table below lists commonly tuned broker parameters verified against the **Ka
 | `log.retention.ms` | long | Dynamic | `604800000` (7d) | `[-1,...]` | Retention period in milliseconds. Takes precedence over `log.retention.hours` and applies dynamically without restarting brokers. |
 | `log.roll.hours` | int | Restart Required | `168` | `[1,...]` | Maximum hours before rolling a new log segment (secondary to `log.roll.ms`). |
 | `log.roll.ms` | long | Dynamic | `604800000` | `[1,...]` | Maximum milliseconds before rolling a new log segment; applies dynamically. |
-| `log.segment.bytes` | int | Dynamic | `1073741824` (1 GiB) | `[1048576,...]` | Maximum size of a single log segment file. Retention only deletes closed segments. |
+| `log.segment.bytes` | int | Dynamic | `1073741824` (1 GiB) | `[1048576,...]` | Maximum size of a single log segment file. While a partition keeps receiving records, retention deletes only its closed segments. |
 | `log.segment.delete.delay.ms` | long | Dynamic | `60000` | `[0,...]` | Delay before physically unlinking a segment file marked for deletion. |
 | `message.max.bytes` | int | Dynamic | `1048588` (~1 MiB) | `[0,...]` | Largest compressed record batch accepted by brokers. When increasing this, also raise `replica.fetch.max.bytes`, producer `max.request.size`, and consumer `max.partition.fetch.bytes`. |
 | `min.insync.replicas` | int | Dynamic | `1` | `[1,...]` | Minimum ISR required to acknowledge writes when producers use `acks=all`. Recommended `2` with replication factor `3`. |
@@ -118,4 +118,5 @@ For the complete upstream broker configuration reference, see the [Apache Kafka 
 ## Related Guides
 
 - Disk full emergency retention adjustment (dynamic `log.retention.ms` / `log.retention.bytes`): [Disk Space and Client Errors](../trouble_shooting/40-disk-and-client-errors.mdx)
+- Segment, retention and compression settings, and the broker storage they need: [Estimate Broker Storage](../how_to/15-storage-sizing.mdx#reduce)
 - Reliability and sizing recommendations: [Scaling, Sizing, and Rebalancing](../how_to/10-spec-scaling.mdx)

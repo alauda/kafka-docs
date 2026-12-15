@@ -70,6 +70,7 @@ Check three signals immediately:
 - **Cause**: Consumer Pods are down, misconfigured, or rejected by TLS/SASL/ACL rules.
 - **Verify**: Check consumer application logs for `GroupAuthorizationException`, `TopicAuthorizationException`, or `SaslAuthenticationException`.
 - **Fix**: Verify the `RdsKafkaUser` grants `Read` on the exact `group.id` plus `Read` and `Describe` on the topic (see [User Management](../functions/20-user.mdx)), and check TLS/auth settings in [Client Configuration Reference](../how_to/40-config.mdx#troubleshooting).
+- **While the consumers are down**: Kafka keeps deleting records by retention, whether or not they were read. To keep unread records longer, raise the topic's `retention.ms` in `RdsTopic.spec.config`, after checking how long the volumes last: see [If Consumers Stop or Traffic Grows](../how_to/15-storage-sizing.mdx#margins).
 
 ## Step 3: Emergency Backlog Recovery (Skip Stale Data)
 

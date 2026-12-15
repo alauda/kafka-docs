@@ -15,6 +15,7 @@ Data Synchronization deploys **Kafka MirrorMaker 2** (`RdsMirrorMaker2`) to repl
 
 - Both source and target Kafka clusters must be running and network-reachable (MirrorMaker 2 runs in the target instance's namespace and connects out to the source cluster's bootstrap servers).
 - The target cluster should not already hold conflicting data for topics being replicated.
+- The target brokers need enough storage for the replicated topics; see [Estimate Broker Storage](../../how_to/15-storage-sizing.mdx).
 - Every `RdsMirrorMaker2` **must** be created in the target instance's namespace and carry the label `middleware.alauda.io/cluster: <target-instance>` to bind it to the target `RdsKafka` instance.
 - `kafka-manager` connects MirrorMaker 2 to the target cluster over the internal replication listener (`<target-instance>-kafka-bootstrap:9091`) with the Strimzi Cluster Operator's TLS client certificate (`<target-instance>-cluster-operator-certs`). The target needs no `RdsKafkaUser`, and its listener authentication settings do not apply.
 - MirrorMaker 2 runs on the image of the first Kafka runtime in the current ImageVersion (Kafka `4.2.2`), whatever the Kafka version of the source or target.
