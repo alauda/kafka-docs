@@ -185,7 +185,7 @@ Broker IDs are Kafka node IDs: the number at the end of each broker Pod name (`<
 
 ## Reassign Partition Replicas (Manage Partition) \{#reassign-partition-replicas-manage-partition}
 
-Use replica reassignment after scaling out brokers or before scaling in a broker to move partition replicas across broker node IDs. See [Scaling, Sizing, and Rebalancing](../how_to/10-spec-scaling.mdx) for capacity and bandwidth planning.
+Use replica reassignment after scaling out brokers or before scaling in a broker to move partition replicas across broker node IDs. See [Scaling, Sizing, and Rebalancing](../how_to/10-spec-scaling.mdx) for capacity and bandwidth planning. `PartitionReassignment` and Web Console **Manage Partition** move user topics only and reject internal topics (such as `__consumer_offsets` and `__transaction_state`); use `kafka-reassign-partitions.sh` to drain internal topics before scaling in a broker ([Scaling In Brokers Safely](../how_to/10-spec-scaling.mdx#scale-in)).
 
 <Tabs>
   <Tab label="CLI">

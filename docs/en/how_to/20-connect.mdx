@@ -447,7 +447,7 @@ Reading the result:
 - A name from `brokers[].advertisedHost` appears **only** on that broker's certificate.
 - If the address your client uses is absent, hostname verification will fail for that address.
 
-## Changes that restart the brokers
+## Changes that restart the brokers \{#changes-that-restart-the-brokers}
 
 Any change to the set of names in the broker certificates re-issues those certificates and triggers
 a rolling restart of the brokers. That includes adding or changing `alternativeNames` (deleting the
