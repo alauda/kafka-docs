@@ -119,22 +119,37 @@ Running `--verify` once all reassignments have completed automatically clears th
 
 ## Scaling In Brokers Safely \{#scale-in}
 
-Never reduce `spec.replicas` while the broker(s) being removed still host partition replicas. If a broker being removed still holds replicas, Strimzi reverts the scale-down and adds the warning condition `ScaleDownPreventionCheck`, while the instance still shows `Active`. Scale-in is done with the CLI or YAML: the Web Console does not allow reducing the broker count.
+Never reduce `spec.replicas` while the broker(s) being removed still host partition replicas. If a broker being removed still holds replicas, Strimzi reverts the scale-down in memory and adds the warning condition `ScaleDownPreventionCheck`, while the instance still shows `Active`. Scale-in is done with the CLI or YAML: the Web Console does not allow reducing the broker count.
 
-1. **Identify the broker ID(s) to remove**: Scaling down removes the highest node ID(s) in the broker `KafkaNodePool`. Verify `status.nodeIds`:
+Before scaling in, verify the following limits and side effects:
+
+- **Minimum broker count and replication factor**: The remaining brokers must be at least `1` in Dedicated mode and at least the highest `replication.factor` across all topics — including internal topics such as `__consumer_offsets` and `__transaction_state`, whose default replication factor is `3`. A 3-broker cluster cannot be scaled in to 2 brokers unless every 3-replica topic (including internal topics) has its replication factor lowered first.
+- **Combined mode additional brokers cannot scale back to `0`**: In Combined mode, once `spec.replicas` has been raised to `1` or more and the additional broker `KafkaNodePool` exists, setting `spec.replicas` back to `0` is skipped by `kafka-manager` and leaves the existing additional broker Pod(s) running. Additional broker-only nodes can currently be scaled down to `1`, not back to `0`.
+- **External TLS certificate roll**: With a TLS `external` listener whose address synchronization is enabled (the default for LoadBalancer, or explicit `autoConfigAlternativeNames: true`), removing a broker removes its address from `alternativeNames`, which re-issues broker certificates and rolls the remaining brokers once (see [Changes that restart the brokers](./20-connect.mdx#changes-that-restart-the-brokers)).
+
+1. **Identify the broker ID(s) to remove**: By default, scaling down removes the highest node ID(s) in the broker `KafkaNodePool`. Verify `status.nodeIds`:
    ```bash
    kubectl -n <namespace> get kafkanodepool -l strimzi.io/cluster=<instance> -o wide
    ```
-2. **Reassign all partition replicas off the retiring broker(s)** (including internal topics like `__consumer_offsets` if hosted there) using `kafka-reassign-partitions.sh` targeting only the remaining broker IDs.
-3. **Confirm zero partitions remain on the retiring broker ID**:
+   To remove specific broker ID(s) instead of the highest ID(s), annotate the broker `KafkaNodePool` with `strimzi.io/remove-node-ids` (for example, `"[2]"` or `"[1-2]"`) before reducing `spec.replicas`; `kafka-manager` preserves custom annotations on `KafkaNodePool` updates.
+2. **Reassign all partition replicas off the retiring broker(s)**: Move every partition replica — including internal topics such as `__consumer_offsets` and `__transaction_state` if hosted there — onto only the remaining broker IDs using `kafka-reassign-partitions.sh` (following the `--throttle` procedure in [Scaling Out Brokers](#scale-out)). Web Console **Manage Partition** and `kafka-apiserver` (`PartitionReassignment`) only support user topics and reject internal topics, so they cannot drain internal topic partitions by themselves.
+3. **Confirm zero partition replicas remain on the retiring broker ID**: Verify both cluster metadata (which includes internal topics by default and matches what Strimzi's `ScaleDownPreventionCheck` inspects) and the retiring broker's local log directories. Inside a broker Pod, call the tools by their full path (`/opt/kafka/bin/kafka-topics.sh` and `/opt/kafka/bin/kafka-log-dirs.sh`); see [Testing from inside the cluster](./40-config.mdx#testing-from-inside-the-cluster):
    ```bash
+   # 1. Confirm no topic partition (including internal topics) still lists the retiring broker ID in Replicas (expected: no output)
+   kafka-topics.sh --bootstrap-server <bootstrap-address> \
+     --command-config client.properties --describe \
+     | awk -v id="<retiring-broker-id>" '/Replicas:/ { for (i=1; i<=NF; i++) if ($i == "Replicas:") { split($(i+1), r, ","); for (k in r) if (r[k] == id) print } }'
+
+   # 2. Confirm the retiring broker's log directories report an empty partitions list
    kafka-log-dirs.sh --bootstrap-server <bootstrap-address> \
      --command-config client.properties \
      --broker-list <retiring-broker-id> --describe
    ```
-   Confirm every topic/partition list is empty on that broker.
-4. **Decrease `spec.replicas`** via [Update Instance](../functions/50-update-instance.mdx). Check `kubectl -n <namespace> get rdskafka <instance> -o jsonpath='{.status.conditions}'` for a `ScaleDownPreventionCheck` warning; once the broker is empty, the scale-down completes at the next reconciliation (within about 2 minutes). Confirm the Pod count, `status.nodes`, and zero under-replicated partitions.
-5. **Clean up unused PVCs** if `deleteClaim: false` left the retiring broker's PVC behind.
+4. **Decrease `spec.replicas`** via [Update Instance](../functions/50-update-instance.mdx). If you pinned per-broker `nodePort` or `advertisedHost` entries under `spec.kafka.listeners.external.overrides.brokers` ([Pinning the node ports](./20-connect.mdx#pinning-the-node-ports)), remove the retired broker ID's entry in the same update.
+   - When the retiring broker is already empty, Strimzi scales down immediately on reconciliation.
+   - Verify `kubectl -n <namespace> get rdskafka <instance> -o jsonpath='{.status.conditions}'` has no `ScaleDownPreventionCheck` warning, and confirm the Pod count, `status.nodes`, and zero under-replicated partitions.
+   - If a `ScaleDownPreventionCheck` warning appears because a partition replica was still assigned, finish draining the retiring broker; Strimzi retries and completes the scale-down on its next periodic reconciliation (about every 2 minutes) and clears the warning automatically.
+5. **Clean up unused PVCs**: By default (`spec.storage.deleteClaim: false`), the retiring broker's PVC remains `Bound` after scale-down and should be deleted manually once cluster health is confirmed.
 
 ## Expanding Storage Capacity \{#storage-expansion}
 
