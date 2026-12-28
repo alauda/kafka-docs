@@ -12,7 +12,7 @@ title: Update Instance
 Modify an existing `RdsKafka` instance's node specifications, replica counts, storage capacity, access listeners, or patch upgrade policy through CLI or Web Console.
 
 <Directive type="warning" title="Rolling Restart Impact">
-Changing CPU/memory specifications, JVM options, or listener configurations triggers a **sequential rolling restart** of the affected Pods. Expanding PVC storage restarts a Pod only when the storage driver needs it to finish the file system resize. Adding broker replicas does not restart existing Pods by itself, but with a TLS `external` listener whose address synchronization is on (the default for LoadBalancer), the new broker's address is added to the broker certificates and the existing brokers roll once more. Scaling brokers requires manual partition reassignment afterward to rebalance existing data. See [Scaling, Sizing, and Rebalancing](../how_to/10-spec-scaling.mdx) before resizing a production cluster.
+Changing CPU/memory specifications, JVM options, or listener configurations triggers a **sequential rolling restart** of the affected Pods. Expanding PVC storage restarts a Pod only when the storage driver needs it to finish the file system resize. Adding or removing broker replicas does not restart existing Pods by itself, but with a TLS `external` listener whose address synchronization is on (the default for LoadBalancer), adding or removing a broker's address updates the broker certificates and rolls the remaining brokers once. Scaling brokers requires manual partition reassignment to rebalance or drain data. See [Scaling, Sizing, and Rebalancing](../how_to/10-spec-scaling.mdx) before resizing a production cluster.
 
 If the instance uses the Manual minor version upgrade policy and an upgrade is pending, any change on this page also upgrades the instance and rolls its Pods; see [Configure Minor Version Upgrade Policy](#configure-minor-version-upgrade-policy).
 </Directive>
@@ -38,7 +38,7 @@ If the instance uses the Manual minor version upgrade policy and an upgrade is p
 
     If `spec.controller.resources` is not set, the controllers use `spec.resources`, so changing it also rolls the controllers. In Combined mode, `spec.replicas` and `spec.resources` apply only to the additional broker-only nodes.
 
-    To scale in, first move all partitions off the highest-numbered brokers ([Scaling In Brokers Safely](../how_to/10-spec-scaling.mdx#scale-in)). Otherwise the Strimzi Cluster Operator reverts the change: the instance stays `Active`, and `kubectl -n <namespace> get rdskafka <instance> -o jsonpath='{.status.conditions}'` shows a `ScaleDownPreventionCheck` warning.
+    To scale in, first move all partition replicas (including internal topics such as `__consumer_offsets`) off the retiring brokers, ensure the remaining broker count satisfies every topic's `replication.factor`, and remove any pinned `external.overrides.brokers` entries for the retired broker IDs ([Scaling In Brokers Safely](../how_to/10-spec-scaling.mdx#scale-in)). Otherwise the Strimzi Cluster Operator reverts the change: the instance stays `Active`, and `kubectl -n <namespace> get rdskafka <instance> -o jsonpath='{.status.conditions}'` shows a `ScaleDownPreventionCheck` warning. In Combined mode, additional broker-only nodes scaled up to `1` or more can be scaled down to `1`, not back to `0`.
 
     **Update KRaft controller (or shared node) specifications (`spec.controller`):**
 

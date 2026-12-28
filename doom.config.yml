@@ -1,6 +1,9 @@
 title: Alauda Data Services Streaming E1
 logoText: Alauda Data Services Streaming E1
 lang: en
+translate:
+  userPrompt: |
+    In Apache Kafka documentation, "replica", "replicas", "partition replica", "partition replicas", "replica count", and "replication factor" refer to Kafka partition or broker copies, NOT Redis/MySQL primary-replica followers. Override any shared glossary mapping of "Replica <=> 从节点" for this site: in Chinese, always translate "replica" and "replicas" as "副本" (for example, "partition replicas" as "分区副本", "replica count" as "副本数", "under-replicated partitions" as "副本不足的分区", and "replication factor" as "副本因子"), never as "从节点". Only translate "follower" as "Follower" or "从副本".
 api:
   crds:
     - docs/shared/crds/*.yaml
